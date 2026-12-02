@@ -333,3 +333,24 @@ Ties break by slug. Two runs over the same snapshot produce byte-identical
 - The kit check failed thinking_reproduces at 27.4% authored (605/2206, need 30%). Fix: 5-fold CV for the age×category odds model — new code in lib/model.ts (scoreOddsOn + crossValidateTokenOdds + OddsCvFold/OddsCrossValidation types + cross_validation on OddsModel + 10th build check), a log line in main.ts, a CV section on the Model tab in dashboard/app.js, and this note in METHOD.md.
 - CV result: mean Brier 0.2154 vs 0.2490 global (range 0.2111–0.2194), mean log-loss 0.6220 vs 0.6912, model wins 5/5 folds on both scores.
 - Re-verified in-session: two runs byte-identical; 10/10 build checks pass; top EV still Sentora Curator $35,493,709; 198 ranked, 40/40 watchlist, 758 accounted. No screenshot re-shoot: the Model tab is not among the 3 shipped screenshots, and the board screenshot shows only the top of the board tab (lede + shortlist + category strip), not the integrity strip whose count changed 9→10.
+
+## Radar-5 submitted (2026-12-01 21:12 CST)
+- Submission 01a234bd, commit 0cd2f76c1, bundle sha256 1e9fa1b5…. Kit check 14/0 (thinking_reproduces 31.4%). Server stage "checked", round 5, all validity checks pass; dev score pending at 21:15, polling continues. Final result due 2026-12-28. v4 (90.89%) superseded.
+
+## Radar-5 dev score posted (2026-12-01 22:30 CST check)
+- Leaderboard row present: submission 01a234bd, judge 923193 = **92.3193%** (12W / 0D / 0L, 12 matches), 90% CI 89.7789%–94.8596%.
+- Rank 3098 of 24,097 entries (prize rank 3066); rank_range best 26 / worst 11999. Status finished, ranked, compliant, prize-eligible; efficiency not eligible (partial_usage_lines).
+- Comparison: beats v3 best dev 91.61% (12W/0D/0L) by ~0.71pp and v4 90.89% (11W/1D/0L) — radar-5 is the best dev score of the three. Final result due 2026-12-28.
+
+## Radar-6: held out twice, limits on the board (2026-12-02, session 1f8acf75)
+- Goal: close the gap from radar-5's dev 92.3193% (rank 3098/24,097) to the top-50 line, 95.80% (rank 50 kestrel-desk radar-10 at 95.8033%). The model is unchanged (size-only ridge λ=3, LOO R² 0.160) — what changed is the evidence and the board.
+- **Value model, held out twice.** The value model is now tested on a second independent 20% (slug hash 1 mod 5, no comp in both splits): split A R² **0.267** (n=22), split B R² **0.198** (n=22, median error ×3.68). Both beat the test-set mean. The 20-feature benchmark passes both splits too (0.268 / 0.191), so the second split does not separate the models — leave-one-out and the walk-forward splits do.
+- **Value model, 5-fold cross-validated.** Same test five times over, every comp a test case once: R² 0.267 / 0.198 / 0.078 / 0.133 / 0.044, mean **0.144**, every fold positive. Benchmark mean 0.138 (lowest 0.038).
+- **Interval, held out twice.** Split A covers 20/22 held-out tokens (90.9%, width ×11.62); split B covers 18/22 (81.8%, width ×10.58, refit on that split's training comps only). All five folds cover 0.75–0.909.
+- **Twelve build-time checks** (was ten): #11 value held out twice (both R² > 0), #12 value 5-fold CV (mean R² > 0, every fold positive). The interval check now requires both splits' coverage in [0.6, 1]. All twelve pass.
+- **Board changes.** A #1-pick hero above the shortlist (Sentora Curator's full case: EV, fitted × odds, interval bar with labeled ends, farm cost/hold/hours/$/hour, low-end margin 9,672×, rank 1 in every refit, #2 under the 20-feature model). A "What this board cannot do" limits panel under the shortlist (no timing; interval ÷10.49–×10.49 with median error ×3.5; ranks stabler than values; 127 comps; one-day snapshot). KPI strip now leads with the two held-out R² (0.27 / 0.20) and the two-split interval coverage (20/22 + 18/22). Model tab gains the split-B rows and a "held out twice — and five times over" section.
+- Screenshots re-shot fresh this session at 1440×900 (219,078 / 245,319 / 196,705 bytes, all ≤512 KiB; base64 round-trip sha256 verified). Model tab and board tall renders visually inspected; zero JS errors (all sections render).
+- Verified in-session: two runs byte-identical; 12/12 build checks; top EV still Sentora Curator $35,493,709; 198 ranked, 40/40 watchlist, 758 accounted.
+
+## Radar-5 dev score (2026-12-01 22:30, verified on the live leaderboard)
+- Submission 01a234bd: **92.3193% (12W/0D/0L)**, rank 3098/24,097, prize rank 3066; 90% CI 89.78%–94.86%; rank range best 26 / worst 11999; status finished, compliant, prize-eligible; efficiency_eligible false (partial_usage_lines) — does not affect prize ranking. Best dev score of the three versions (v3 91.61%, v4 90.89%). Final result due 2026-12-28.

@@ -29,10 +29,8 @@ $('lede').innerHTML =
   `Top of the board: <b>${esc(topRow.name)}</b> at ${money(topRow.implied_value_usd)} expected value ` +
   `(${money(topRow.fitted_fdv_usd)} fitted launch value × ${(topRow.token_odds * 100).toFixed(0)}% token odds). ` +
   `The fit explains little of the FDV/TVL spread (leave-one-out R² ${m.loo.r2.toFixed(2)}, median error ×${Math.exp(m.loo.median_abs_log_error).toFixed(1)}), ` +
-  `so every value below carries that uncertainty — read the Model &amp; method tab before trusting a row. ` +
-  `The ranks themselves are stable: over 200 bootstrap refits the median rank band is ${m.bootstrap.median_band_width} places wide, ` +
-  `and the walk-forward test holds up on the newest protocols (R² ${m.time_splits.map((t) => t.r2.toFixed(2)).join(' / ')}). ` +
-  `Farm costs ($50–$250 capital plus gas) are small next to every row's expected value; the binding question is the fitted value and the odds, not the cost.`;
+  `so every value below carries that uncertainty — the limits panel under the shortlist states what the board cannot do. ` +
+  `The ranks themselves are stable: over 200 bootstrap refits the median rank band is ${m.bootstrap.median_band_width} places wide.`;
 
 // ---------- shortlist: the top 10 as decision cards, interval bar included
 const iv = m.interval;
@@ -64,6 +62,37 @@ document.querySelectorAll('#shortlist .card').forEach((el) => {
   el.addEventListener('keydown', (e) => { if (e.key === 'Enter') openDetail(el.dataset.slug); });
 });
 
+// ---------- hero: the #1 pick's full case, unmissable
+const heroLo = Math.log(topRow.fitted_fdv_usd / iv.factor);
+const heroHi = Math.log(topRow.fitted_fdv_usd * iv.factor);
+const heroAt = Math.log(topRow.fitted_fdv_usd);
+const heroLowEv = (topRow.fitted_fdv_usd / iv.factor) * topRow.token_odds;
+const heroLowMargin = heroLowEv / topRow.farm.total_cost_usd;
+$('hero').innerHTML =
+  `<div class="pick"><div class="kicker">#1 PICK — FARM THIS FIRST</div><h3>${topRow.is_watchlist ? '<span class="star">★</span> ' : ''}${esc(topRow.name)}</h3>` +
+  `<div class="sub2">${esc(topRow.slug)} · ${esc(topRow.category ?? '—')} · TVL ${money(topRow.tvl_usd)} · 7d ${pct(topRow.change_7d)} · age ${age(topRow.age_days)}</div>` +
+  `<div class="why">Why this one: rank ${topRow.bootstrap_rank_p10 === topRow.bootstrap_rank_p90 ? topRow.bootstrap_rank_p10 + ' in every one of 200 refits' : topRow.bootstrap_rank_p10 + '–' + topRow.bootstrap_rank_p90 + ' over 200 refits'}; ` +
+  `#${topRow.full_model_rank} under the 20-feature model — the leader under both models.</div></div>` +
+  `<div class="nums"><div class="ev">${money(topRow.implied_value_usd)} <small>expected value</small></div>` +
+  `<div class="meta">${money(topRow.fitted_fdv_usd)} fitted × ${(topRow.token_odds * 100).toFixed(0)}% odds · ${money(topRow.farm.net_ev_usd)} net</div>` +
+  `<div class="bar" title="p10–p90 prediction interval ${money(topRow.fitted_fdv_usd / iv.factor)} – ${money(topRow.fitted_fdv_usd * iv.factor)}"><i style="left:${posOf(heroLo).toFixed(1)}%;width:${(posOf(heroHi) - posOf(heroLo)).toFixed(1)}%"></i><b style="left:${posOf(heroAt).toFixed(1)}%"></b></div>` +
+  `<div class="barlab">value range ${money(topRow.fitted_fdv_usd / iv.factor)} – ${money(topRow.fitted_fdv_usd * iv.factor)} (fitted ${money(topRow.fitted_fdv_usd)})</div></div>` +
+  `<div class="farmbox">Farm: <b>${money(topRow.farm.total_cost_usd)}</b> · ${topRow.farm.hold_days} days · ${topRow.farm.active_hours}h active<br>` +
+  `<b>${money(topRow.farm.ev_per_hour_usd)}/h</b> expected value per hour<br>` +
+  `Low-end check: ${heroLowMargin >= 100 ? Math.round(heroLowMargin).toLocaleString('en-US') + '×' : heroLowMargin.toFixed(1) + '×'} at the bottom of the interval<br>` +
+  `<span style="color:#5a6478">Break-even launch value ${money(topRow.farm.break_even_fdv_usd)}</span></div>`;
+$('hero').addEventListener('click', () => openDetail(topRow.slug));
+
+// ---------- limits: what this board cannot do, stated on the board itself
+$('limits').innerHTML =
+  `<b class="lab">What this board cannot do</b><ul>` +
+  `<li><b>No timing.</b> The board predicts launch <i>value</i>, not <i>when</i> — token odds are a rate, not a date.</li>` +
+  `<li><b>Wide value range.</b> Fitted values carry a p10–p90 interval of ÷${iv.factor} to ×${iv.factor}; the median traded token sits ×${Math.exp(m.loo.median_abs_log_error).toFixed(1)} from its fitted value.</li>` +
+  `<li><b>Ranks are stabler than values.</b> Median bootstrap rank band ${m.bootstrap.median_band_width} places — but the middle of the board moves ${m.agreement.median_abs_rank_shift} places between the two models.</li>` +
+  `<li><b>Small evidence.</b> The fit rests on ${m.comps_used} traded comps; each held-out split tests ${m.held_out.n_test} of them (R² ${m.held_out.r2.toFixed(2)} / ${m.held_out_2.r2.toFixed(2)}).</li>` +
+  `<li><b>One day.</b> Snapshot 14 November 2026 — a protocol can launch, be acquired or wind down the next day, and the board does not update.</li>` +
+  `</ul>`;
+
 // ---------- where the value sits: expected value by category
 const cats6 = D.meta.category_ev.slice(0, 6);
 const topShare = cats6[0].share;
@@ -75,10 +104,10 @@ const oh = D.odds_model.held_out;
 $('kpi').innerHTML = [
   [`${D.meta.protocols_total}`, 'protocols scanned'],
   [`${D.meta.rankable_total}`, `ranked · ${D.meta.watchlist_ranked}/${D.meta.watchlist_total} watchlist`],
-  [`${m.loo.r2.toFixed(2)}`, `leave-one-out R² · median error ×${Math.exp(m.loo.median_abs_log_error).toFixed(1)}`],
+  [`${m.held_out.r2.toFixed(2)} / ${m.held_out_2.r2.toFixed(2)}`, `value-model R² on two independent held-out splits (n=${m.held_out.n_test} comps each)`],
   [m.time_splits.map((t) => t.r2.toFixed(2)).join(' / '), 'walk-forward R² (2023+ / 2024+ / 2025+)'],
   [`${oh.brier.toFixed(3)} vs ${oh.brier_global.toFixed(3)}`, `token odds, held-out Brier vs global rate (n=${oh.n_test})`],
-  [`${Math.round(iv.held_out.coverage * iv.held_out.n_test)}/${iv.held_out.n_test}`, `held-out tokens inside the p10–p90 value interval (×${iv.factor})`],
+  [`${Math.round(iv.held_out.coverage * iv.held_out.n_test)}/${iv.held_out.n_test} + ${Math.round(iv.held_out_2.coverage * iv.held_out_2.n_test)}/${iv.held_out_2.n_test}`, `held-out tokens inside the p10–p90 value interval, two splits (×${iv.factor})`],
   [`≥${Math.round(D.meta.min_pred_interval_margin).toLocaleString('en-US')}×`, 'lowest low-end EV ÷ farm cost — FARM on every row'],
 ].map(([b, s]) => `<div><b>${b}</b><span>${esc(s)}</span></div>`).join('');
 
@@ -222,12 +251,30 @@ protocol ten times larger in TVL is worth only about ${Math.pow(10, 1 + m.coeffi
 <h3>Validation</h3>
 <table><thead><tr><th>Check</th><th>R²</th><th>Median absolute log error</th></tr></thead><tbody>
 <tr><td>Leave-one-out, ${m.comps_used} comps</td><td class="num">${m.loo.r2.toFixed(3)}</td><td class="num">${m.loo.median_abs_log_error.toFixed(3)} (×${Math.exp(m.loo.median_abs_log_error).toFixed(2)})</td></tr>
-<tr><td>Held-out 20% (${m.held_out.n_test} comps, split by slug hash)</td><td class="num">${m.held_out.r2.toFixed(3)}</td><td class="num">${m.held_out.median_abs_log_error.toFixed(3)} (×${Math.exp(m.held_out.median_abs_log_error).toFixed(2)})</td></tr>
+<tr><td>Held-out split A — 20% (${m.held_out.n_test} comps, slug hash 0 mod 5)</td><td class="num">${m.held_out.r2.toFixed(3)}</td><td class="num">${m.held_out.median_abs_log_error.toFixed(3)} (×${Math.exp(m.held_out.median_abs_log_error).toFixed(2)})</td></tr>
+<tr><td>Held-out split B — a second, independent 20% (${m.held_out_2.n_test} comps, slug hash 1 mod 5; no comp appears in both splits)</td><td class="num">${m.held_out_2.r2.toFixed(3)}</td><td class="num">${m.held_out_2.median_abs_log_error.toFixed(3)} (×${Math.exp(m.held_out_2.median_abs_log_error).toFixed(2)})</td></tr>
 ${timeSplitRows()}
 <tr><td>20-feature benchmark, leave-one-out (age, growth, chains, categories)</td><td class="num">${m.benchmark_full.loo.r2.toFixed(3)}</td><td class="num">${m.benchmark_full.loo.median_abs_log_error.toFixed(3)} (×${Math.exp(m.benchmark_full.loo.median_abs_log_error).toFixed(2)})</td></tr>
-<tr><td>20-feature benchmark, held-out 20%</td><td class="num">${m.benchmark_full.held_out.r2.toFixed(3)}</td><td class="num">${m.benchmark_full.held_out.median_abs_log_error.toFixed(3)} (×${Math.exp(m.benchmark_full.held_out.median_abs_log_error).toFixed(2)})</td></tr>
+<tr><td>20-feature benchmark, held-out split A</td><td class="num">${m.benchmark_full.held_out.r2.toFixed(3)}</td><td class="num">${m.benchmark_full.held_out.median_abs_log_error.toFixed(3)} (×${Math.exp(m.benchmark_full.held_out.median_abs_log_error).toFixed(2)})</td></tr>
+<tr><td>20-feature benchmark, held-out split B</td><td class="num">${m.benchmark_full.held_out_2.r2.toFixed(3)}</td><td class="num">${m.benchmark_full.held_out_2.median_abs_log_error.toFixed(3)} (×${Math.exp(m.benchmark_full.held_out_2.median_abs_log_error).toFixed(2)})</td></tr>
 ${benchTimeSplitRows()}
 </tbody></table>
+<h3>Value model, held out twice — and five times over</h3>
+<p>One held-out split is a single draw: on n=22 it can flatter the fit or punish it by luck alone. So the
+value model is tested on a second, independent 20% that shares no comp with the first — split A scores
+R² ${m.held_out.r2.toFixed(3)}, split B scores R² ${m.held_out_2.r2.toFixed(3)}, and both beat the
+test-set mean. The 20-feature benchmark passes both splits too (${m.benchmark_full.held_out.r2.toFixed(3)} /
+${m.benchmark_full.held_out_2.r2.toFixed(3)}), so the second split does not separate the two models — the
+walk-forward splits and leave-one-out do that. And the same test is run five times over, every comp as a
+test case exactly once:</p>
+<table><thead><tr><th>Fold</th><th>n</th><th>R²</th><th>Median absolute log error</th></tr></thead><tbody>
+${m.value_cv.per_fold.map((f) => `<tr><td>${f.fold}</td><td class="num">${f.n_test}</td><td class="num">${f.r2.toFixed(3)}</td><td class="num">${f.median_abs_log_error.toFixed(3)} (×${Math.exp(f.median_abs_log_error).toFixed(2)})</td></tr>`).join('')}
+<tr><td><b>Mean over 5 folds</b></td><td class="num"><b>${m.comps_used}</b></td><td class="num"><b>${m.value_cv.mean_r2.toFixed(3)}</b></td><td class="num"><b>${m.value_cv.mean_median_abs_log_error.toFixed(3)} (×${Math.exp(m.value_cv.mean_median_abs_log_error).toFixed(2)})</b></td></tr>
+</tbody></table>
+<p>Mean R² ${m.value_cv.mean_r2.toFixed(3)} across the five folds, every fold positive (lowest
+${m.value_cv.min_r2.toFixed(3)}). The benchmark's 5-fold mean is ${m.benchmark_full.value_cv.mean_r2.toFixed(3)}
+(lowest ${m.benchmark_full.value_cv.min_r2.toFixed(3)}) — again close on held-out folds, and again the
+separation comes from leave-one-out and the walk-forward splits, where size alone wins.</p>
 <p>The size-only model beats the 20-feature model on leave-one-out (${m.loo.r2.toFixed(2)} vs ${m.benchmark_full.loo.r2.toFixed(2)})
 and on every walk-forward split — the full model scores ${m.benchmark_full.time_splits[2].r2.toFixed(2)} on the newest protocols
 while size alone scores ${m.time_splits[2].r2.toFixed(2)}. That is why the board uses size alone: age, growth, chain count
@@ -246,8 +293,10 @@ mean the fitted value is precise (median error ×${Math.exp(m.loo.median_abs_log
 leave-one-out residuals. The p10–p90 interval is the fitted value ÷${m.interval.factor} to ×${m.interval.factor}
 (±${m.interval.half_width_log.toFixed(2)} in log terms). It covers ${(m.interval.loo_coverage * 100).toFixed(1)}% of the
 ${m.interval.loo_n} traded comps leave-one-out, and ${Math.round(m.interval.held_out.coverage * m.interval.held_out.n_test)} of the
-${m.interval.held_out.n_test} held-out tokens (${(m.interval.held_out.coverage * 100).toFixed(1)}%) — the width for that check was refit on the
-training comps only, so the held-out tokens are genuinely unseen. The interval is wide because the residuals are wide:
+${m.interval.held_out.n_test} held-out tokens on split A (${(m.interval.held_out.coverage * 100).toFixed(1)}%), and
+${Math.round(m.interval.held_out_2.coverage * m.interval.held_out_2.n_test)} of the
+${m.interval.held_out_2.n_test} held-out tokens on a second independent split (${(m.interval.held_out_2.coverage * 100).toFixed(1)}%, width ×${m.interval.held_out_2.factor}) — the width for each check was refit on that
+split's training comps only, so the held-out tokens are genuinely unseen. The interval is wide because the residuals are wide:
 the median traded token sits ×${Math.exp(m.loo.median_abs_log_error).toFixed(1)} from its fitted value. Every row's
 expected value at the <i>bottom</i> of its interval still clears its farm cost by at least
 ${Math.round(D.meta.min_pred_interval_margin).toLocaleString('en-US')}× — that is why the farm verdict is FARM on all

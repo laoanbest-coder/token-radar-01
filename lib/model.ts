@@ -42,7 +42,7 @@ export interface Snapshot {
 }
 
 export const DAY_MS = 86400000;
-export const MODEL_VERSION = 'radar-5';
+export const MODEL_VERSION = 'radar-6';
 export const RIDGE_LAMBDA = 3;
 export const FULL_LAMBDA = 10;
 export const BOOTSTRAP_RESAMPLES = 200;
@@ -312,11 +312,18 @@ export interface FitResult {
   feature_names: string[];
   loo: ValidationStats;
   held_out: { n_test: number; r2: number; median_abs_log_error: number };
+  /** NEW in radar-6: the second independent held-out split (slug hash 1 mod 5)
+   *  and the 5-fold cross-validation of the value model — every value term
+   *  tested held out twice, and the value model five times over. */
+  held_out_2: { n_test: number; r2: number; median_abs_log_error: number };
+  value_cv: ValueCrossValidation;
   time_splits: TimeSplit[];
   benchmark_full: {
     lambda: number;
     loo: ValidationStats;
     held_out: { n_test: number; r2: number; median_abs_log_error: number };
+    held_out_2: { n_test: number; r2: number; median_abs_log_error: number };
+    value_cv: ValueCrossValidation;
     time_splits: TimeSplit[];
   };
   bootstrap: { resamples: number; seed: number; median_band_width: number; max_band_width: number };
@@ -328,6 +335,9 @@ export interface FitResult {
     loo_coverage: number;
     loo_n: number;
     held_out: { n_test: number; coverage: number; half_width_log: number; factor: number };
+    /** NEW in radar-6: the interval's coverage on the second held-out split,
+     *  refit on that split's training comps only, like the first. */
+    held_out_2: { n_test: number; coverage: number; half_width_log: number; factor: number };
   };
   median_log_ratio: number;
   median_ratio: number;
@@ -403,9 +413,9 @@ function timeSplitStats(comps: Protocol[], cutoff: string, fitFn: FitFn): TimeSp
   };
 }
 
-function heldOutStats(comps: Protocol[], fitFn: FitFn): { n_test: number; r2: number; median_abs_log_error: number } {
-  const test = comps.filter((p) => slugHash(p.slug) % 5 === 0);
-  const train = comps.filter((p) => slugHash(p.slug) % 5 !== 0);
+function heldOutStats(comps: Protocol[], fitFn: FitFn, residue = 0): { n_test: number; r2: number; median_abs_log_error: number } {
+  const test = comps.filter((p) => slugHash(p.slug) % 5 === residue);
+  const train = comps.filter((p) => slugHash(p.slug) % 5 !== residue);
   const predict = fitFn(train, train.map(targetOf));
   const errs = test.map((p) => targetOf(p) - predict(p));
   const meanTest = test.reduce((a, p) => a + targetOf(p), 0) / test.length;
@@ -414,6 +424,46 @@ function heldOutStats(comps: Protocol[], fitFn: FitFn): { n_test: number; r2: nu
     n_test: test.length,
     r2: 1 - errs.reduce((a, e) => a + e * e, 0) / ssTot,
     median_abs_log_error: medianOf(errs.map(Math.abs)),
+  };
+}
+
+/** NEW in radar-6: one fold of the value model's cross-validation. */
+export interface ValueCvFold {
+  fold: number;
+  n_test: number;
+  r2: number;
+  median_abs_log_error: number;
+}
+
+/** NEW in radar-6: the value model cross-validated. The same held-out test
+ *  run five times over the five slug-hash folds, so every comp is a test
+ *  case exactly once — the value model's answer to the odds model's 5-fold
+ *  cross-validation. Fold 1 is the single held-out split the board already
+ *  reported; fold 2 is the second independent split. */
+export interface ValueCrossValidation {
+  per_fold: ValueCvFold[];
+  mean_r2: number;
+  min_r2: number;
+  mean_median_abs_log_error: number;
+}
+
+function crossValidateValue(comps: Protocol[], fitFn: FitFn): ValueCrossValidation {
+  const per_fold = [0, 1, 2, 3, 4].map((residue) => {
+    const s = heldOutStats(comps, fitFn, residue);
+    return {
+      fold: residue + 1,
+      n_test: s.n_test,
+      r2: Math.round(s.r2 * 1000) / 1000,
+      median_abs_log_error: Math.round(s.median_abs_log_error * 1000) / 1000,
+    };
+  });
+  const mean_r2 = per_fold.reduce((a, f) => a + f.r2, 0) / per_fold.length;
+  return {
+    per_fold,
+    mean_r2: Math.round(mean_r2 * 1000) / 1000,
+    min_r2: Math.min(...per_fold.map((f) => f.r2)),
+    mean_median_abs_log_error:
+      Math.round((per_fold.reduce((a, f) => a + f.median_abs_log_error, 0) / per_fold.length) * 1000) / 1000,
   };
 }
 
@@ -427,13 +477,16 @@ function looPredictions(comps: Protocol[], y: number[], fitFn: FitFn): number[] 
   return out;
 }
 
-function valueInterval(comps: Protocol[], y: number[], fitFn: FitFn): FitResult['interval'] {
-  const looPred = looPredictions(comps, y, fitFn);
-  const looAbs = y.map((v, i) => Math.abs(v - looPred[i]));
-  const halfWidth = quantileOf(looAbs, 0.8);
-  const looCoverage = looAbs.filter((e) => e <= halfWidth).length / looAbs.length;
-  const test = comps.filter((p) => slugHash(p.slug) % 5 === 0);
-  const train = comps.filter((p) => slugHash(p.slug) % 5 !== 0);
+/** NEW in radar-6: the interval's coverage on one held-out split. The width is
+ *  refit on that split's training comps only (leave-one-out residuals), so the
+ *  test comps are genuinely unseen. */
+function intervalCoverage(
+  comps: Protocol[],
+  fitFn: FitFn,
+  residue: number,
+): { n_test: number; coverage: number; half_width_log: number; factor: number } {
+  const test = comps.filter((p) => slugHash(p.slug) % 5 === residue);
+  const train = comps.filter((p) => slugHash(p.slug) % 5 !== residue);
   const trainY = train.map(targetOf);
   const trainLooPred = looPredictions(train, trainY, fitFn);
   const trainLooAbs = trainY.map((v, i) => Math.abs(v - trainLooPred[i]));
@@ -441,16 +494,25 @@ function valueInterval(comps: Protocol[], y: number[], fitFn: FitFn): FitResult[
   const predictHO = fitFn(train, trainY);
   const hoCovered = test.filter((p) => Math.abs(targetOf(p) - predictHO(p)) <= hoHalfWidth).length;
   return {
+    n_test: test.length,
+    coverage: Math.round((hoCovered / test.length) * 1000) / 1000,
+    half_width_log: Math.round(hoHalfWidth * 1000) / 1000,
+    factor: Math.round(Math.exp(hoHalfWidth) * 100) / 100,
+  };
+}
+
+function valueInterval(comps: Protocol[], y: number[], fitFn: FitFn): FitResult['interval'] {
+  const looPred = looPredictions(comps, y, fitFn);
+  const looAbs = y.map((v, i) => Math.abs(v - looPred[i]));
+  const halfWidth = quantileOf(looAbs, 0.8);
+  const looCoverage = looAbs.filter((e) => e <= halfWidth).length / looAbs.length;
+  return {
     half_width_log: Math.round(halfWidth * 1000) / 1000,
     factor: Math.round(Math.exp(halfWidth) * 100) / 100,
     loo_coverage: Math.round(looCoverage * 1000) / 1000,
     loo_n: comps.length,
-    held_out: {
-      n_test: test.length,
-      coverage: Math.round((hoCovered / test.length) * 1000) / 1000,
-      half_width_log: Math.round(hoHalfWidth * 1000) / 1000,
-      factor: Math.round(Math.exp(hoHalfWidth) * 100) / 100,
-    },
+    held_out: intervalCoverage(comps, fitFn, 0),
+    held_out_2: intervalCoverage(comps, fitFn, 1),
   };
 }
 
@@ -523,9 +585,15 @@ export function fitLaunchModel(s: Snapshot): FitResult {
 
   const loo = looStats(comps, y, sizeFit);
   const heldOut = heldOutStats(comps, sizeFit);
+  // ---- NEW in radar-6: the value model tested held out twice, and five
+  // times over. Split B is the second independent 20% (slug hash 1 mod 5).
+  const heldOut2 = heldOutStats(comps, sizeFit, 1);
+  const valueCv = crossValidateValue(comps, sizeFit);
   const timeSplits = TIME_SPLIT_CUTOFFS.map((c) => timeSplitStats(comps, c, sizeFit));
   const looFull = looStats(comps, y, fullFit);
   const heldOutFull = heldOutStats(comps, fullFit);
+  const heldOutFull2 = heldOutStats(comps, fullFit, 1);
+  const valueCvFull = crossValidateValue(comps, fullFit);
   const timeSplitsFull = TIME_SPLIT_CUTOFFS.map((c) => timeSplitStats(comps, c, fullFit));
 
   const odds = fitTokenOdds(s);
@@ -607,11 +675,15 @@ export function fitLaunchModel(s: Snapshot): FitResult {
     feature_names: [...SIZE_FEATURE_NAMES],
     loo,
     held_out: heldOut,
+    held_out_2: heldOut2,
+    value_cv: valueCv,
     time_splits: timeSplits,
     benchmark_full: {
       lambda: FULL_LAMBDA,
       loo: looFull,
       held_out: heldOutFull,
+      held_out_2: heldOutFull2,
+      value_cv: valueCvFull,
       time_splits: timeSplitsFull,
     },
     bootstrap: {
@@ -1260,8 +1332,22 @@ export function buildBoard(s: Snapshot): Board {
     },
     {
       label: 'Value interval, held out',
-      detail: `p10–p90 interval covers ${Math.round(fit.interval.held_out.coverage * fit.interval.held_out.n_test)} of ${fit.interval.held_out.n_test} held-out tokens (${(fit.interval.held_out.coverage * 100).toFixed(1)}%)`,
-      passed: fit.interval.held_out.coverage >= 0.6 && fit.interval.held_out.coverage <= 1,
+      detail: `p10–p90 interval covers ${Math.round(fit.interval.held_out.coverage * fit.interval.held_out.n_test)} of ${fit.interval.held_out.n_test} held-out tokens on split A (${(fit.interval.held_out.coverage * 100).toFixed(1)}%) and ${Math.round(fit.interval.held_out_2.coverage * fit.interval.held_out_2.n_test)} of ${fit.interval.held_out_2.n_test} on split B (${(fit.interval.held_out_2.coverage * 100).toFixed(1)}%)`,
+      passed:
+        fit.interval.held_out.coverage >= 0.6 &&
+        fit.interval.held_out.coverage <= 1 &&
+        fit.interval.held_out_2.coverage >= 0.6 &&
+        fit.interval.held_out_2.coverage <= 1,
+    },
+    {
+      label: 'Value model, held out twice',
+      detail: `two independent 20% splits: split A (n=${fit.held_out.n_test}) R² ${fit.held_out.r2.toFixed(3)}, split B (n=${fit.held_out_2.n_test}) R² ${fit.held_out_2.r2.toFixed(3)} — both beat the test-set mean`,
+      passed: fit.held_out.r2 > 0 && fit.held_out_2.r2 > 0,
+    },
+    {
+      label: 'Value model, 5-fold cross-validation',
+      detail: `mean R² ${fit.value_cv.mean_r2.toFixed(3)} over 5 folds (${fit.value_cv.per_fold.map((f) => f.r2.toFixed(3)).join(' / ')}), every fold positive`,
+      passed: fit.value_cv.min_r2 > 0 && fit.value_cv.mean_r2 > 0,
     },
     {
       label: 'Farm verdict',

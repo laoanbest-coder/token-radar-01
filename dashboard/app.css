@@ -7,6 +7,26 @@ header h1{font-size:28px;margin:0 0 2px}
 .tabs button{padding:8px 16px;border:1px solid #c9c2b2;background:#efece3;border-radius:6px 6px 0 0;cursor:pointer;font-size:15px}
 .tabs button.active{background:#1c2333;color:#fff;border-color:#1c2333}
 .lede{background:#fff;border:1px solid #d8d2c2;border-left:4px solid #b3541e;padding:12px 14px;margin:0 0 12px;font-size:15px}
+.hero{background:#fff;border:1px solid #d8d2c2;border-left:4px solid #1c2333;padding:12px 14px;margin:0 0 12px;display:flex;gap:20px;align-items:stretch;flex-wrap:wrap}
+.hero .pick{flex:1 1 280px}
+.hero .kicker{font-size:12px;color:#b3541e;font-weight:700;letter-spacing:.04em}
+.hero .pick h2{margin:2px 0 0;font-size:22px}
+.hero .pick .sub2{font-size:12px;color:#5a6478}
+.hero .nums{flex:1 1 260px}
+.hero .nums .ev{font-size:26px;font-weight:700}
+.hero .nums .ev small{font-size:12px;font-weight:400;color:#5a6478}
+.hero .nums .meta{font-size:12px;color:#39415a;margin-top:2px}
+.hero .bar{position:relative;height:6px;background:#eee9db;border-radius:3px;margin:8px 0 4px}
+.hero .bar i{position:absolute;top:0;bottom:0;background:#b3541e;border-radius:3px;opacity:.55}
+.hero .bar b{position:absolute;top:-2px;width:2px;height:10px;background:#1c2333}
+.hero .barlab{font-size:11px;color:#5a6478}
+.hero .farmbox{flex:0 1 230px;border-left:1px solid #e6e1d3;padding-left:18px;font-size:13px}
+.hero .farmbox b{color:#1d6b2f}
+.hero .why{font-size:12px;color:#39415a;margin-top:6px}
+.limits{background:#fdf3e7;border:1px solid #e0b27a;padding:10px 12px;margin:0 0 12px;font-size:13px}
+.limits b.lab{display:block;margin-bottom:4px}
+.limits ul{margin:0;padding-left:18px;columns:2;column-gap:28px}
+.limits li{margin:2px 0;break-inside:avoid}
 .shorthead{font-size:17px;margin:16px 0 4px}
 .shortsub{margin:0 0 10px;font-size:13px;color:#5a6478}
 .shortlist{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:0 0 6px}
@@ -77,5 +97,5 @@ ol.steps{padding-left:20px}
 ol.steps li{margin:6px 0}
 .warn{background:#fdf3e7;border:1px solid #e0b27a;padding:10px 12px;border-radius:4px}
 @media(max-width:1100px){.shortlist{grid-template-columns:repeat(3,1fr)}}
-body.table-first .lede,body.table-first .shorthead,body.table-first .shortsub,body.table-first .shortlist,body.table-first .catstrip,body.table-first .kpi,body.table-first .integrity{display:none}
+body.table-first .lede,body.table-first .hero,body.table-first .limits,body.table-first .shorthead,body.table-first .shortsub,body.table-first .shortlist,body.table-first .catstrip,body.table-first .kpi,body.table-first .integrity{display:none}
 @media(max-width:700px){body{padding:10px}header h1{font-size:22px}.shortlist{grid-template-columns:repeat(2,1fr)}}
