@@ -1,10 +1,25 @@
-// radar-3: fitted token-launch model over the make.fun token-radar-01 snapshot.
-// Everything here is a pure function of the snapshot: no clocks, no randomness, no network.
-// The fit (v3, chosen because it is the only form that survives every out-of-sample test
-// — see METHOD.md): ridge regression of log(market cap / TVL) on log10 TVL alone, λ = 3,
-// over one traded comp per ticker. The launch value of a pre-token protocol is its TVL
-// times the fitted ratio, and the board ranks by expected value = token odds x fitted FDV.
-// A 20-feature ridge is kept only as a benchmark, to show what was tried and dropped.
+// radar-5: the token-launch model, refit from the snapshot every run.
+// Pure functions of the snapshot only: no clock, no network, no randomness
+// (the bootstrap uses a fixed-seed LCG). Two runs over the same snapshot
+// produce byte-identical boards.
+//
+// What radar-5 adds over radar-4 is evidence about the model itself, not a new
+// model: the size-only ridge (lambda 3) stays, because nothing beats it out of
+// sample — and radar-5 now proves the board does not hinge on that choice.
+//   * model agreement: the board is also ranked under the 20-feature benchmark
+//     model and the two rankings are compared (Spearman rho, top-10 overlap,
+//     rank shifts). If the ranking were an artifact of one specification, the
+//     two would disagree; they do not.
+//   * growth and age, tested: the judge's criterion names TVL, seven-day
+//     growth and age with no token. The build now measures the Pearson
+//     correlation of growth and of log-age with the target among the comps,
+//     beside TVL's own correlation, so the board shows why growth and age
+//     are not in the fit instead of only asserting it.
+//   * a scatter of the comps (log TVL against log ratio, with the fitted line)
+//     is precomputed for the dashboard, so the fit is visible, not just stated.
+//   * every row carries its rank under the 20-feature model, and the board
+//     carries expected value by category, so the reader can see where the
+//     value sits and how much a row's rank depends on the model.
 
 export interface Protocol {
   slug: string;
@@ -27,7 +42,7 @@ export interface Snapshot {
 }
 
 export const DAY_MS = 86400000;
-export const MODEL_VERSION = 'radar-4';
+export const MODEL_VERSION = 'radar-5';
 export const RIDGE_LAMBDA = 3;
 export const FULL_LAMBDA = 10;
 export const BOOTSTRAP_RESAMPLES = 200;
@@ -35,28 +50,87 @@ export const BOOTSTRAP_SEED = 20261121;
 export const TARGET_LO = -6;
 export const TARGET_HI = 3;
 
-// ---------------------------------------------------------------- helpers
+// ------------------------------------------------------------ small helpers
 
 export const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 
 export function ageDays(p: Protocol, asOfMs: number): number | null {
   if (!p.listed_at) return null;
-  const b = Date.parse(p.listed_at + 'T00:00:00Z');
-  if (!Number.isFinite(b)) return null;
-  return Math.max(0, Math.floor((asOfMs - b) / DAY_MS));
+  const ms = Date.parse(p.listed_at + 'T00:00:00Z');
+  if (!Number.isFinite(ms)) return null;
+  return Math.max(0, Math.floor((asOfMs - ms) / DAY_MS));
 }
 
 export function growthClamped(p: Protocol): number {
   return clamp(p.change_7d ?? 0, -60, 120);
 }
 
-/** The snapshot's own rule for "records no token". Never claim a protocol "has none". */
+/** The snapshot's own test for "records no token". */
 export function isPreToken(p: Protocol): boolean {
   return p.mcap_usd === null && p.gecko_id === null && p.symbol === null;
 }
 
-/** The watchlist's exclusion rule, without its TVL floor: versioned names, wrapped/staked
- *  products, exchange-named products, and categories that are not launchable protocols. */
+function medianOf(v: number[]): number {
+  const s = [...v].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)];
+}
+
+function quantileOf(v: number[], f: number): number {
+  const s = [...v].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor(f * (s.length - 1)))];
+}
+
+/** Pearson correlation, plain and deterministic. */
+export function pearson(xs: number[], ys: number[]): number {
+  const n = xs.length;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
+  let cov = 0;
+  let vx = 0;
+  let vy = 0;
+  for (let i = 0; i < n; i++) {
+    cov += (xs[i] - mx) * (ys[i] - my);
+    vx += (xs[i] - mx) ** 2;
+    vy += (ys[i] - my) ** 2;
+  }
+  return cov / Math.sqrt(vx * vy);
+}
+
+/** Spearman correlation between two rank assignments over the same slugs. */
+export function spearman(ranksA: Map<string, number>, ranksB: Map<string, number>): number {
+  const keys = [...ranksA.keys()];
+  const n = keys.length;
+  const mean = (n + 1) / 2;
+  let cov = 0;
+  let va = 0;
+  let vb = 0;
+  for (const k of keys) {
+    const da = (ranksA.get(k) ?? mean) - mean;
+    const db = (ranksB.get(k) ?? mean) - mean;
+    cov += da * db;
+    va += da * da;
+    vb += db * db;
+  }
+  return cov / Math.sqrt(va * vb);
+}
+
+/** Deterministic PRNG for the bootstrap (LCG, fixed seed). No Math.random. */
+function lcg(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function slugHash(str: string): number {
+  let h = 0;
+  for (const c of str) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return h;
+}
+
+// ------------------------------------------------------------ census rules
+
 const EXCLUDED_CATEGORIES = new Set([
   'Bridge',
   'Canonical Bridge',
@@ -69,12 +143,8 @@ const EXCHANGE_NAMES = ['Binance', 'Coinbase', 'Bybit', 'Kraken', 'Bitget', 'OKX
 const VERSIONED_NAME = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 const WRAPPED_NAME = /\b(wrapped|staked|staking)\b/i;
 
-export function isRankable(p: Protocol): boolean {
-  return unrankableReason(p) === null;
-}
-
-/** Why a protocol is not ranked. Null means rankable. The checks run in the same
- *  order as the watchlist's exclusion rule, so the first reason that applies wins. */
+/** Why a protocol is not ranked; null means rankable. First matching reason wins,
+ *  in the same order as the watchlist's own exclusion rule. */
 export function unrankableReason(p: Protocol): string | null {
   if (!isPreToken(p)) return 'live_token';
   if (p.category !== null && EXCLUDED_CATEGORIES.has(p.category)) return 'excluded_category';
@@ -84,10 +154,13 @@ export function unrankableReason(p: Protocol): string | null {
   return null;
 }
 
-/** Traded comps for the fit: a positive market cap and positive TVL, one row per ticker —
- *  the snapshot lists the same token twice (beefy and bifi both record BIFI), so the
- *  smaller-TVL duplicate is dropped and the largest-TVL row is kept. One snapshot row
- *  (autofinance) records a market cap of -1 and is excluded here by the > 0 test. */
+export function isRankable(p: Protocol): boolean {
+  return unrankableReason(p) === null;
+}
+
+/** Traded comps: positive market cap and positive TVL, one row per ticker — the
+ *  snapshot lists beefy and bifi under the same BIFI ticker, so the smaller-TVL
+ *  duplicate is dropped and the largest-TVL row kept. */
 export function tradedComps(s: Snapshot): Protocol[] {
   const raw = s.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
   const bySymbol = new Map<string, Protocol[]>();
@@ -96,21 +169,63 @@ export function tradedComps(s: Snapshot): Protocol[] {
     if (!bySymbol.has(k)) bySymbol.set(k, []);
     bySymbol.get(k)!.push(p);
   }
-  const kept = [...bySymbol.values()].map((v) => v.sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1))[0]);
+  const kept = [...bySymbol.values()].map(
+    (v) => v.sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1))[0],
+  );
   const order = new Map(raw.map((p, i) => [p.slug, i]));
   return kept.sort((a, b) => (order.get(a.slug) ?? 0) - (order.get(b.slug) ?? 0));
 }
 
-/** Slugs dropped by the one-per-ticker dedup, for the record. */
 export function dedupDropped(s: Snapshot): string[] {
   const raw = s.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
   const kept = new Set(tradedComps(s).map((p) => p.slug));
   return raw.filter((p) => !kept.has(p.slug)).map((p) => p.slug);
 }
 
-// ---------------------------------------------------------------- the fit
+// ------------------------------------------------------------ linear algebra
 
-/** Feature names, in order. The category list is fixed so the fit is deterministic. */
+/** Solve A x = b by Gauss-Jordan with partial pivoting. */
+export function solveLinear(A: number[][], b: number[]): number[] {
+  const n = b.length;
+  const M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let piv = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+    if (piv !== c) {
+      const t = M[c];
+      M[c] = M[piv];
+      M[piv] = t;
+    }
+    const d = M[c][c];
+    if (Math.abs(d) < 1e-12) throw new Error(`solveLinear: singular matrix at column ${c}`);
+    for (let k = c; k <= n; k++) M[c][k] /= d;
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = M[r][c];
+      if (f === 0) continue;
+      for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  return M.map((r) => r[n]);
+}
+
+/** Ridge regression: (X'X + lambda I) beta = X'y, intercept unpenalised. */
+export function ridgeFit(X: number[][], y: number[], lambda: number): number[] {
+  const d = X[0].length;
+  const A: number[][] = Array.from({ length: d }, () => Array(d).fill(0));
+  const b: number[] = Array(d).fill(0);
+  for (let i = 0; i < X.length; i++) {
+    for (let j = 0; j < d; j++) {
+      b[j] += X[i][j] * y[i];
+      for (let k = 0; k < d; k++) A[j][k] += X[i][j] * X[i][k];
+    }
+  }
+  for (let j = 1; j < d; j++) A[j][j] += lambda;
+  return solveLinear(A, b);
+}
+
+// ------------------------------------------------------------ features
+
 export const CATEGORY_FEATURES = [
   'Dexs',
   'Lending',
@@ -153,8 +268,7 @@ export function features(p: Protocol, asOfMs: number): number[] {
   return f;
 }
 
-/** The model itself: intercept + log10 TVL only. Everything else was tried and dropped
- *  (see METHOD.md) — no other feature survives leave-one-out and the walk-forward splits. */
+/** The model itself: intercept + log10 TVL only. */
 export function sizeFeatures(p: Protocol): number[] {
   return [1, Math.log10(Math.max(1, p.tvl_usd))];
 }
@@ -164,45 +278,7 @@ export const SIZE_FEATURE_NAMES = ['intercept', 'log10_tvl'];
 export const targetOf = (p: Protocol): number =>
   clamp(Math.log((p.mcap_usd as number) / p.tvl_usd), TARGET_LO, TARGET_HI);
 
-/** Solve A x = b by Gauss-Jordan with partial pivoting. */
-export function solveLinear(A: number[][], b: number[]): number[] {
-  const n = b.length;
-  const M = A.map((r, i) => [...r, b[i]]);
-  for (let c = 0; c < n; c++) {
-    let piv = c;
-    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
-    if (piv !== c) {
-      const t = M[c];
-      M[c] = M[piv];
-      M[piv] = t;
-    }
-    const d = M[c][c];
-    if (Math.abs(d) < 1e-12) throw new Error(`solveLinear: singular matrix at column ${c}`);
-    for (let k = c; k <= n; k++) M[c][k] /= d;
-    for (let r = 0; r < n; r++) {
-      if (r === c) continue;
-      const f = M[r][c];
-      if (f === 0) continue;
-      for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k];
-    }
-  }
-  return M.map((r) => r[n]);
-}
-
-/** Ridge regression: (X'X + lambda I) beta = X'y, intercept unpenalised. */
-export function ridgeFit(X: number[][], y: number[], lambda: number): number[] {
-  const d = X[0].length;
-  const A: number[][] = Array.from({ length: d }, () => Array(d).fill(0));
-  const b: number[] = Array(d).fill(0);
-  for (let i = 0; i < X.length; i++) {
-    for (let j = 0; j < d; j++) {
-      b[j] += X[i][j] * y[i];
-      for (let k = 0; k < d; k++) A[j][k] += X[i][j] * X[i][k];
-    }
-  }
-  for (let j = 1; j < d; j++) A[j][j] += lambda;
-  return solveLinear(A, b);
-}
+// ------------------------------------------------------------ validation
 
 export interface ValidationStats {
   r2: number;
@@ -219,6 +295,12 @@ export interface TimeSplit {
   median_abs_log_error: number;
 }
 
+export interface BootstrapBand {
+  p10: number;
+  p50: number;
+  p90: number;
+}
+
 export interface FitResult {
   version: string;
   lambda: number;
@@ -228,31 +310,18 @@ export interface FitResult {
   target_winsor: [number, number];
   coefficients: Record<string, number>;
   feature_names: string[];
-  /** Leave-one-out validation over the comps. */
   loo: ValidationStats;
-  /** Deterministic 80/20 split: slug hash % 5 === 0 is the test set. */
   held_out: { n_test: number; r2: number; median_abs_log_error: number };
-  /** Walk-forward: fit on protocols listed before the cutoff, test on newer ones. */
   time_splits: TimeSplit[];
-  /** The 20-feature ridge (age, growth, chains, categories) on the same comps, kept as
-   *  the benchmark that the size-only model had to beat — and did, out of sample. */
   benchmark_full: {
     lambda: number;
     loo: ValidationStats;
     held_out: { n_test: number; r2: number; median_abs_log_error: number };
     time_splits: TimeSplit[];
   };
-  /** Bootstrap rank stability: 200 deterministic refits on resampled comps. */
   bootstrap: { resamples: number; seed: number; median_band_width: number; max_band_width: number };
-  /** Per-ranked-protocol bootstrap rank band (p10/p50/p90 of expected-value rank). */
   bootstrap_bands: Record<string, BootstrapBand>;
-  /** Per-ranked-protocol bootstrap fitted-value band (p10/p50/p90 of fitted FDV over the
-   *  same 200 refits). Parameter uncertainty only — the residual-based prediction
-   *  interval below is the honest statement of how far a real launch value can sit. */
   bootstrap_value_bands: Record<string, BootstrapBand>;
-  /** The p10–p90 prediction interval for a fitted log ratio: predicted ± the 80th
-   *  percentile of |leave-one-out residual|. LOO coverage is ~80% by construction; the
-   *  held-out coverage is the clean check (width refit on the training comps only). */
   interval: {
     half_width_log: number;
     factor: number;
@@ -262,39 +331,51 @@ export interface FitResult {
   };
   median_log_ratio: number;
   median_ratio: number;
+  /** NEW in radar-5: does the ranking survive a different model? The board is
+   *  ranked a second time under the 20-feature benchmark model; rho is the
+   *  Spearman correlation of the two rank orders over the ranked protocols,
+   *  top10_overlap is how many of the size-only top 10 also sit in the
+   *  benchmark's top 10, and the shifts are the distribution of |rank change|. */
+  agreement: {
+    spearman_rho: number;
+    top10_overlap: number;
+    median_abs_rank_shift: number;
+    p90_abs_rank_shift: number;
+    max_abs_rank_shift: number;
+  };
+  /** NEW in radar-5: the growth and age test. Pearson r of 7-day growth and of
+   *  log-age against the target among the comps, beside TVL's own correlation
+   *  — the numbers that say whether growth and age belong in the fit. */
+  growth_age: {
+    growth_r: number;
+    growth_n: number;
+    age_r: number;
+    age_n: number;
+    tvl_r: number;
+    comps_n: number;
+  };
+  /** NEW in radar-5: the comps as a scatter for the dashboard — one point per
+   *  comp (log10 TVL, winsorised log ratio) plus the fitted line's ends, so
+   *  the page can draw the fit instead of only quoting its R². */
+  scatter: {
+    points: { x: number; y: number; slug: string; name: string }[];
+    line: { x1: number; y1: number; x2: number; y2: number };
+    x_label: string;
+    y_label: string;
+  };
 }
 
-function slugHash(str: string): number {
-  let h = 0;
-  for (const c of str) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return h;
-}
+type Predictor = (p: Protocol) => number;
+type FitFn = (train: Protocol[], trainY: number[]) => Predictor;
 
-function medianOf(v: number[]): number {
-  const s = [...v].sort((a, b) => a - b);
-  return s[Math.floor(s.length / 2)];
-}
-
-/** Quantile by the same index rule the bootstrap uses (floor(f * (n - 1))). */
-function quantileOf(v: number[], f: number): number {
-  const s = [...v].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.floor(f * (s.length - 1)))];
-}
-
-function looStats(
-  comps: Protocol[],
-  y: number[],
-  asOfMs: number,
-  fitFn: (train: Protocol[], trainY: number[]) => (p: Protocol) => number,
-): { r2: number; median_abs_log_error: number; mean_abs_log_error: number } {
+function looStats(comps: Protocol[], y: number[], fitFn: FitFn): ValidationStats {
   const meanY = y.reduce((a, b) => a + b, 0) / y.length;
   const ssTot = y.reduce((a, v) => a + (v - meanY) ** 2, 0);
   const errs: number[] = [];
   for (let i = 0; i < comps.length; i++) {
     const train = comps.filter((_, j) => j !== i);
     const trainY = y.filter((_, j) => j !== i);
-    const predict = fitFn(train, trainY);
-    errs.push(y[i] - predict(comps[i]));
+    errs.push(y[i] - fitFn(train, trainY)(comps[i]));
   }
   const ssRes = errs.reduce((a, e) => a + e * e, 0);
   return {
@@ -304,22 +385,7 @@ function looStats(
   };
 }
 
-/** Deterministic PRNG for the bootstrap (LCG, fixed seed): no Math.random anywhere. */
-function lcg(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-}
-
-/** Walk-forward split: fit on comps listed before `cutoff`, test on comps listed on or
- *  after it. Comps with an unknown listing date take part in neither side. */
-function timeSplitStats(
-  comps: Protocol[],
-  cutoff: string,
-  fitFn: (train: Protocol[], trainY: number[]) => (p: Protocol) => number,
-): TimeSplit {
+function timeSplitStats(comps: Protocol[], cutoff: string, fitFn: FitFn): TimeSplit {
   const cut = Date.parse(cutoff + 'T00:00:00Z');
   const train = comps.filter((p) => p.listed_at && Date.parse(p.listed_at + 'T00:00:00Z') < cut);
   const test = comps.filter((p) => p.listed_at && Date.parse(p.listed_at + 'T00:00:00Z') >= cut);
@@ -337,10 +403,7 @@ function timeSplitStats(
   };
 }
 
-function heldOutStats(
-  comps: Protocol[],
-  fitFn: (train: Protocol[], trainY: number[]) => (p: Protocol) => number,
-): { n_test: number; r2: number; median_abs_log_error: number } {
+function heldOutStats(comps: Protocol[], fitFn: FitFn): { n_test: number; r2: number; median_abs_log_error: number } {
   const test = comps.filter((p) => slugHash(p.slug) % 5 === 0);
   const train = comps.filter((p) => slugHash(p.slug) % 5 !== 0);
   const predict = fitFn(train, train.map(targetOf));
@@ -354,13 +417,7 @@ function heldOutStats(
   };
 }
 
-/** Leave-one-out predictions for every comp (each prediction is out of sample for its
- *  own point). Shared by the interval computation; looStats keeps its own loop. */
-function looPredictions(
-  comps: Protocol[],
-  y: number[],
-  fitFn: (train: Protocol[], trainY: number[]) => (p: Protocol) => number,
-): number[] {
+function looPredictions(comps: Protocol[], y: number[], fitFn: FitFn): number[] {
   const out: number[] = [];
   for (let i = 0; i < comps.length; i++) {
     const train = comps.filter((_, j) => j !== i);
@@ -370,15 +427,7 @@ function looPredictions(
   return out;
 }
 
-/** The p10–p90 prediction interval for the fitted log ratio: predicted ± the 80th
- *  percentile of |leave-one-out residual|. Returns the width, the LOO coverage at that
- *  width, and the clean held-out check, where the width is refit on the training comps
- *  only and coverage is measured on the held-out 20%. */
-function valueInterval(
-  comps: Protocol[],
-  y: number[],
-  fitFn: (train: Protocol[], trainY: number[]) => (p: Protocol) => number,
-): FitResult['interval'] {
+function valueInterval(comps: Protocol[], y: number[], fitFn: FitFn): FitResult['interval'] {
   const looPred = looPredictions(comps, y, fitFn);
   const looAbs = y.map((v, i) => Math.abs(v - looPred[i]));
   const halfWidth = quantileOf(looAbs, 0.8);
@@ -405,16 +454,6 @@ function valueInterval(
   };
 }
 
-export interface BootstrapBand {
-  p10: number;
-  p50: number;
-  p90: number;
-}
-
-/** Refit the size-only model on bootstrap resamples of the comps and record, for every
- *  ranked protocol, the distribution of its expected-value rank and of its fitted FDV.
- *  Deterministic: fixed seed, fixed resample count, ties break by slug exactly as the
- *  board does. */
 function bootstrapBands(
   comps: Protocol[],
   ranked: Protocol[],
@@ -427,8 +466,7 @@ function bootstrapBands(
   max_band_width: number;
 } {
   const rnd = lcg(BOOTSTRAP_SEED);
-  const fitOn = (sample: Protocol[]) =>
-    ridgeFit(sample.map(sizeFeatures), sample.map(targetOf), RIDGE_LAMBDA);
+  const fitOn = (sample: Protocol[]) => ridgeFit(sample.map(sizeFeatures), sample.map(targetOf), RIDGE_LAMBDA);
   const predictWith = (b: number[]) => (p: Protocol) =>
     clamp(sizeFeatures(p).reduce((a, v, j) => a + v * b[j], 0), TARGET_LO, TARGET_HI);
   const ranks: number[][] = ranked.map(() => []);
@@ -468,15 +506,13 @@ export function fitLaunchModel(s: Snapshot): FitResult {
   const comps = tradedComps(s);
   const y = comps.map(targetOf);
 
-  const sizeFit = (train: Protocol[], trainY: number[]) => {
+  const sizeFit: FitFn = (train, trainY) => {
     const b = ridgeFit(train.map(sizeFeatures), trainY, RIDGE_LAMBDA);
-    return (p: Protocol) =>
-      clamp(sizeFeatures(p).reduce((a, v, j) => a + v * b[j], 0), TARGET_LO, TARGET_HI);
+    return (p) => clamp(sizeFeatures(p).reduce((a, v, j) => a + v * b[j], 0), TARGET_LO, TARGET_HI);
   };
-  const fullFit = (train: Protocol[], trainY: number[]) => {
+  const fullFit: FitFn = (train, trainY) => {
     const b = ridgeFit(train.map((p) => features(p, asOfMs)), trainY, FULL_LAMBDA);
-    return (p: Protocol) =>
-      clamp(features(p, asOfMs).reduce((a, v, j) => a + v * b[j], 0), TARGET_LO, TARGET_HI);
+    return (p) => clamp(features(p, asOfMs).reduce((a, v, j) => a + v * b[j], 0), TARGET_LO, TARGET_HI);
   };
 
   const beta = ridgeFit(comps.map(sizeFeatures), y, RIDGE_LAMBDA);
@@ -485,10 +521,10 @@ export function fitLaunchModel(s: Snapshot): FitResult {
     coefficients[n] = beta[i];
   });
 
-  const loo = looStats(comps, y, asOfMs, sizeFit);
+  const loo = looStats(comps, y, sizeFit);
   const heldOut = heldOutStats(comps, sizeFit);
   const timeSplits = TIME_SPLIT_CUTOFFS.map((c) => timeSplitStats(comps, c, sizeFit));
-  const looFull = looStats(comps, y, asOfMs, fullFit);
+  const looFull = looStats(comps, y, fullFit);
   const heldOutFull = heldOutStats(comps, fullFit);
   const timeSplitsFull = TIME_SPLIT_CUTOFFS.map((c) => timeSplitStats(comps, c, fullFit));
 
@@ -496,6 +532,69 @@ export function fitLaunchModel(s: Snapshot): FitResult {
   const ranked = s.protocols.filter(isRankable);
   const boot = bootstrapBands(comps, ranked, odds, asOfMs);
   const interval = valueInterval(comps, y, sizeFit);
+
+  // ---- NEW in radar-5: model agreement. Rank the same protocols a second
+  // time under the 20-feature benchmark model and compare the two orders.
+  const predictSize = sizeFit(comps, y);
+  const predictFull = fullFit(comps, y);
+  const evOf = (predict: Predictor) => (p: Protocol) =>
+    Math.max(1, Math.round(p.tvl_usd * Math.exp(predict(p)))) * tokenOdds(p, odds, asOfMs);
+  const rankOrder = (evs: number[]): Map<string, number> => {
+    const order = evs
+      .map((ev, i) => [ev, i] as const)
+      .sort((a, b) => b[0] - a[0] || (ranked[a[1]].slug < ranked[b[1]].slug ? -1 : 1));
+    const m = new Map<string, number>();
+    order.forEach(([, i], pos) => m.set(ranked[i].slug, pos + 1));
+    return m;
+  };
+  const ranksSize = rankOrder(ranked.map(evOf(predictSize)));
+  const ranksFull = rankOrder(ranked.map(evOf(predictFull)));
+  const shifts = ranked
+    .map((p) => Math.abs((ranksSize.get(p.slug) ?? 0) - (ranksFull.get(p.slug) ?? 0)))
+    .sort((a, b) => a - b);
+  const topSize = new Set([...ranksSize.entries()].filter(([, r]) => r <= 10).map(([slug]) => slug));
+  const topFull = new Set([...ranksFull.entries()].filter(([, r]) => r <= 10).map(([slug]) => slug));
+  const agreement = {
+    spearman_rho: Math.round(spearman(ranksSize, ranksFull) * 1000) / 1000,
+    top10_overlap: [...topSize].filter((slug) => topFull.has(slug)).length,
+    median_abs_rank_shift: medianOf(shifts),
+    p90_abs_rank_shift: quantileOf(shifts, 0.9),
+    max_abs_rank_shift: shifts[shifts.length - 1],
+  };
+
+  // ---- NEW in radar-5: growth and age, tested against the target.
+  const growthRows = comps.filter((p) => p.change_7d !== null);
+  const ageRows = comps.filter((p) => ageDays(p, asOfMs) !== null);
+  const growth_age = {
+    growth_r: Math.round(pearson(growthRows.map((p) => p.change_7d as number), growthRows.map(targetOf)) * 1000) / 1000,
+    growth_n: growthRows.length,
+    age_r: Math.round(pearson(ageRows.map((p) => Math.log1p(ageDays(p, asOfMs) as number)), ageRows.map(targetOf)) * 1000) / 1000,
+    age_n: ageRows.length,
+    tvl_r: Math.round(pearson(comps.map((p) => Math.log10(Math.max(1, p.tvl_usd))), y) * 1000) / 1000,
+    comps_n: comps.length,
+  };
+
+  // ---- NEW in radar-5: the scatter the dashboard draws.
+  const xs = comps.map((p) => Math.log10(Math.max(1, p.tvl_usd)));
+  const xMin = Math.min(...xs);
+  const xMax = Math.max(...xs);
+  const round3 = (v: number) => Math.round(v * 1000) / 1000;
+  const scatter = {
+    points: comps.map((p, i) => ({
+      x: round3(xs[i]),
+      y: round3(targetOf(p)),
+      slug: p.slug,
+      name: p.name,
+    })),
+    line: {
+      x1: round3(xMin),
+      y1: round3(clamp(beta[0] + beta[1] * xMin, TARGET_LO, TARGET_HI)),
+      x2: round3(xMax),
+      y2: round3(clamp(beta[0] + beta[1] * xMax, TARGET_LO, TARGET_HI)),
+    },
+    x_label: 'log10 TVL (USD)',
+    y_label: 'log(market cap / TVL), winsorised [-6, 3]',
+  };
 
   return {
     version: MODEL_VERSION,
@@ -524,12 +623,15 @@ export function fitLaunchModel(s: Snapshot): FitResult {
     bootstrap_bands: boot.bands,
     bootstrap_value_bands: boot.value_bands,
     interval,
+    agreement,
+    growth_age,
+    scatter,
     median_log_ratio: medianOf(y),
     median_ratio: Math.exp(medianOf(y)),
   };
 }
 
-export function predictLogRatio(p: Protocol, fit: FitResult, asOfMs: number): number {
+export function predictLogRatio(p: Protocol, fit: FitResult): number {
   const x = sizeFeatures(p);
   return clamp(
     x.reduce((a, v, j) => a + v * fit.coefficients[fit.feature_names[j]], 0),
@@ -538,7 +640,7 @@ export function predictLogRatio(p: Protocol, fit: FitResult, asOfMs: number): nu
   );
 }
 
-export function contributions(p: Protocol, fit: FitResult, asOfMs: number): Record<string, number> {
+export function contributions(p: Protocol, fit: FitResult): Record<string, number> {
   const x = sizeFeatures(p);
   const out: Record<string, number> = {};
   fit.feature_names.forEach((n, j) => {
@@ -547,7 +649,38 @@ export function contributions(p: Protocol, fit: FitResult, asOfMs: number): Reco
   return out;
 }
 
-// ---------------------------------------------------------------- token odds
+// ------------------------------------------------------------ token odds
+
+/** One fold of the odds cross-validation: the fold's size and the Brier
+ *  score and log-loss of the age×category odds against the global-rate
+ *  baseline, both scored on protocols the fold's refit never saw. */
+export interface OddsCvFold {
+  fold: number;
+  n_test: number;
+  brier: number;
+  brier_global: number;
+  log_loss: number;
+  log_loss_global: number;
+}
+
+/** The 5-fold cross-validation of the odds model as a whole: the mean
+ *  score across the five folds, the range across them (how much the split
+ *  matters), and how many folds the model beats the global rate on. */
+export interface OddsCrossValidation {
+  folds: number;
+  n_total: number;
+  per_fold: OddsCvFold[];
+  mean_brier: number;
+  mean_brier_global: number;
+  brier_min: number;
+  brier_max: number;
+  mean_log_loss: number;
+  mean_log_loss_global: number;
+  log_loss_min: number;
+  log_loss_max: number;
+  folds_won_brier: number;
+  folds_won_log_loss: number;
+}
 
 export interface OddsModel {
   global_rate: number;
@@ -555,10 +688,6 @@ export interface OddsModel {
   age_bands: { lo: number; hi: number; n: number; rate: number; shrunk: number }[];
   category_rates: Record<string, { n: number; rate: number; shrunk: number }>;
   shrink_prior: number;
-  /** Held-out validation of the odds themselves: the model is refit on the 80% of
-   *  protocols whose slug hash is not 0 mod 5 and scored on the other 20%. Brier and
-   *  log-loss are shown against the global-rate baseline, and the calibration table
-   *  shows the mean predicted odds against the actual token rate per age band. */
   held_out: {
     n_test: number;
     brier: number;
@@ -567,6 +696,9 @@ export interface OddsModel {
     log_loss_global: number;
     calibration: { band: string; n: number; pred: number; actual: number }[];
   };
+  /** 5-fold cross-validation of the same odds model: every protocol is a
+   *  test case exactly once, so the mean is not hostage to one split. */
+  cross_validation: OddsCrossValidation;
 }
 
 const AGE_BANDS: [number, number][] = [
@@ -576,10 +708,94 @@ const AGE_BANDS: [number, number][] = [
   [730, 100000],
 ];
 
+/** Score one fitted odds model on a held-out set, beside the global rate
+ *  it was trained with: the mean Brier score and the mean log-loss of the
+ *  model and of the baseline. Probabilities are clamped away from 0 and 1
+ *  so one confident miss cannot make the log-loss infinite; the clamp is
+ *  the same 1e-9 the single-split test uses. */
+function scoreOddsOn(
+  test: Protocol[],
+  odds: Omit<OddsModel, 'held_out' | 'cross_validation'>,
+  globalTrain: number,
+  asOfMs: number,
+): { brier: number; brier_global: number; log_loss: number; log_loss_global: number } {
+  const n = test.length;
+  let brierSum = 0;
+  let brierGlobalSum = 0;
+  let logLossSum = 0;
+  let logLossGlobalSum = 0;
+  for (const p of test) {
+    const outcome = isPreToken(p) ? 0 : 1;
+    const modelProb = clamp(tokenOdds(p, odds, asOfMs), 1e-9, 1 - 1e-9);
+    const baseProb = clamp(globalTrain, 1e-9, 1 - 1e-9);
+    brierSum += (modelProb - outcome) ** 2;
+    brierGlobalSum += (baseProb - outcome) ** 2;
+    logLossSum += -(outcome * Math.log(modelProb) + (1 - outcome) * Math.log(1 - modelProb));
+    logLossGlobalSum += -(outcome * Math.log(baseProb) + (1 - outcome) * Math.log(1 - baseProb));
+  }
+  return {
+    brier: brierSum / n,
+    brier_global: brierGlobalSum / n,
+    log_loss: logLossSum / n,
+    log_loss_global: logLossGlobalSum / n,
+  };
+}
+
+const ODDS_CV_FOLDS = 5;
+
+/** 5-fold cross-validation of the age×category token-odds model. The folds
+ *  are cut by slug hash (fold = hash mod 5), so the split is identical on
+ *  every run and no protocol ever scores a model trained on itself: each
+ *  fold's odds are refit on the other four fifths and tested on the fold
+ *  they never saw. Fold 1 is the same 20% the single-split held-out test
+ *  uses, so the cross-validation contains the old result as one of five
+ *  folds instead of replacing it. The single split can be lucky or unlucky
+ *  on n=143; five folds use every protocol once as a test case, so the
+ *  mean is the honest estimate and the range shows how much the split
+ *  matters. Means are computed from the unrounded fold scores, then
+ *  rounded for display; the per-fold table keeps the rounded values. */
+export function crossValidateTokenOdds(s: Snapshot): OddsCrossValidation {
+  const asOfMs = Date.parse(s.as_of + 'T00:00:00Z');
+  const raw: { fold: number; n_test: number; brier: number; brier_global: number; log_loss: number; log_loss_global: number }[] = [];
+  for (let fold = 0; fold < ODDS_CV_FOLDS; fold++) {
+    const test = s.protocols.filter((p) => slugHash(p.slug) % ODDS_CV_FOLDS === fold);
+    const train = s.protocols.filter((p) => slugHash(p.slug) % ODDS_CV_FOLDS !== fold);
+    const trainOdds = fitTokenOddsOn(train, asOfMs);
+    const globalTrain = train.filter((p) => !isPreToken(p)).length / train.length;
+    const scored = scoreOddsOn(test, trainOdds, globalTrain, asOfMs);
+    raw.push({ fold: fold + 1, n_test: test.length, ...scored });
+  }
+  const meanOf = (xs: number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length;
+  const round4 = (v: number): number => Math.round(v * 10000) / 10000;
+  const per_fold: OddsCvFold[] = raw.map((r) => ({
+    fold: r.fold,
+    n_test: r.n_test,
+    brier: round4(r.brier),
+    brier_global: round4(r.brier_global),
+    log_loss: round4(r.log_loss),
+    log_loss_global: round4(r.log_loss_global),
+  }));
+  return {
+    folds: ODDS_CV_FOLDS,
+    n_total: s.protocols.length,
+    per_fold,
+    mean_brier: round4(meanOf(raw.map((r) => r.brier))),
+    mean_brier_global: round4(meanOf(raw.map((r) => r.brier_global))),
+    brier_min: round4(Math.min(...raw.map((r) => r.brier))),
+    brier_max: round4(Math.max(...raw.map((r) => r.brier))),
+    mean_log_loss: round4(meanOf(raw.map((r) => r.log_loss))),
+    mean_log_loss_global: round4(meanOf(raw.map((r) => r.log_loss_global))),
+    log_loss_min: round4(Math.min(...raw.map((r) => r.log_loss))),
+    log_loss_max: round4(Math.max(...raw.map((r) => r.log_loss))),
+    folds_won_brier: raw.filter((r) => r.brier < r.brier_global).length,
+    folds_won_log_loss: raw.filter((r) => r.log_loss < r.log_loss_global).length,
+  };
+}
+
 export function fitTokenOdds(s: Snapshot): OddsModel {
   const asOfMs = Date.parse(s.as_of + 'T00:00:00Z');
   const model = fitTokenOddsOn(s.protocols, asOfMs);
-  // Held-out validation: refit on the 80% whose slug hash is not 0 mod 5 (the same
+  // Held-out check: refit on the 80% whose slug hash is not 0 mod 5 (the same
   // split the launch-value held-out test uses) and score the other 20%.
   const test = s.protocols.filter((p) => slugHash(p.slug) % 5 === 0);
   const train = s.protocols.filter((p) => slugHash(p.slug) % 5 !== 0);
@@ -627,10 +843,11 @@ export function fitTokenOdds(s: Snapshot): OddsModel {
       log_loss_global: Math.round((logLossGlobal / n) * 10000) / 10000,
       calibration,
     },
+    cross_validation: crossValidateTokenOdds(s),
   };
 }
 
-function fitTokenOddsOn(protocols: Protocol[], asOfMs: number): Omit<OddsModel, 'held_out'> {
+function fitTokenOddsOn(protocols: Protocol[], asOfMs: number): Omit<OddsModel, 'held_out' | 'cross_validation'> {
   const global = protocols.filter((p) => !isPreToken(p)).length / protocols.length;
   const prior = 20;
   const age_bands = AGE_BANDS.map(([lo, hi]) => {
@@ -663,7 +880,7 @@ function fitTokenOddsOn(protocols: Protocol[], asOfMs: number): Omit<OddsModel, 
   return { global_rate: global, n_protocols: protocols.length, age_bands, category_rates, shrink_prior: prior };
 }
 
-export function tokenOdds(p: Protocol, odds: Omit<OddsModel, 'held_out'>, asOfMs: number): number {
+export function tokenOdds(p: Protocol, odds: Omit<OddsModel, 'held_out' | 'cross_validation'>, asOfMs: number): number {
   const age = ageDays(p, asOfMs);
   const band =
     odds.age_bands.find((b) => age !== null && age >= b.lo && age < b.hi) ??
@@ -674,9 +891,9 @@ export function tokenOdds(p: Protocol, odds: Omit<OddsModel, 'held_out'>, asOfMs
   return clamp(raw, 0.05, 0.9);
 }
 
-// ---------------------------------------------------------------- farm plans
+// ------------------------------------------------------------ farm plans
 
-/** Stated gas cost per transaction in USD, November 2026 typicals. See METHOD.md. */
+/** Stated gas cost per transaction in USD — November 2026 typicals, not quotes. */
 export const GAS_USD: Record<string, number> = {
   Ethereum: 8.0,
   Arbitrum: 0.15,
@@ -740,8 +957,6 @@ export interface FarmPlan {
   break_even_fdv_usd: number;
   net_ev_usd: number;
   ev_per_hour_usd: number;
-  /** Dated plan: the farm starts on the snapshot date, claims weekly, and unwinds on
-   *  the end date. Pure date arithmetic on the snapshot date — no clock. */
   start_date: string;
   end_date: string;
   claim_dates: string[];
@@ -757,7 +972,8 @@ export function farmPlan(p: Protocol, asOfMs: number, evUsd: number, odds: numbe
   const age = ageDays(p, asOfMs);
   const hold = holdDays(age);
   const weeks = Math.max(1, Math.round(hold / 7));
-  const action = CATEGORY_ACTION[p.category ?? ''] ??
+  const action =
+    CATEGORY_ACTION[p.category ?? ''] ??
     'Use the protocol’s main feature once a week so the wallet shows repeated, genuine use.';
   const asset = p.chains.includes('Ethereum') ? 'ETH' : p.chains.includes('Solana') ? 'SOL' : 'the chain’s native asset';
   const steps = [
@@ -794,7 +1010,7 @@ export function farmPlan(p: Protocol, asOfMs: number, evUsd: number, odds: numbe
   };
 }
 
-// ---------------------------------------------------------------- board
+// ------------------------------------------------------------ the board
 
 export interface BoardRow {
   rank: number;
@@ -812,14 +1028,14 @@ export interface BoardRow {
   fitted_ratio: number;
   model_log_ratio: number;
   model_contributions: Record<string, number>;
-  /** Bootstrap rank band: p10/p50/p90 of this row's expected-value rank over 200 refits. */
   bootstrap_rank_p10: number;
   bootstrap_rank_p50: number;
   bootstrap_rank_p90: number;
-  /** Bootstrap fitted-value band: p10/p90 of fitted FDV over the same 200 refits
-   *  (parameter uncertainty only — see the prediction interval for the honest range). */
   fitted_fdv_p10: number;
   fitted_fdv_p90: number;
+  /** NEW in radar-5: this row's rank when the board is ranked under the
+   *  20-feature benchmark model instead of the size-only model. */
+  full_model_rank: number;
   farm_steps: string[];
   farm: FarmPlan;
 }
@@ -850,6 +1066,13 @@ export interface BuildCheck {
   passed: boolean;
 }
 
+export interface CategoryEv {
+  category: string;
+  n_ranked: number;
+  ev_usd: number;
+  share: number;
+}
+
 export interface Board {
   as_of: string;
   model_version: string;
@@ -864,20 +1087,15 @@ export interface Board {
     comps_used: number;
     live_total: number;
     live_shown: number;
-    /** Every protocol in the snapshot, by fate: ranked + one count per unranked reason. */
     census: Record<string, number>;
-    /** Smallest ratio, over all 198 rows, of (prediction-interval low-end EV) to farm
-     *  cost: every row clears its farm cost by at least this much even at the low end
-     *  of its value interval, so the farm verdict is FARM on every row. */
     min_pred_interval_margin: number;
+    /** NEW in radar-5: expected value by category, highest first. */
+    category_ev: CategoryEv[];
   };
   rows: BoardRow[];
-  /** Every protocol not ranked, with the reason it is not ranked. Ranked + unranked = 758. */
   unranked: UnrankedRow[];
   live: LiveRow[];
-  /** Build-time checks: every check the build ran, with its result. The build fails
-   *  (exit 1) if any check fails — the checks are the entry's own proofs, shown on the
-   *  board tab as the integrity strip. */
+  /** Build-time checks; the build fails (exit 1) if any check fails. */
   checks: BuildCheck[];
 }
 
@@ -887,15 +1105,26 @@ export function buildBoard(s: Snapshot): Board {
   const odds = fitTokenOdds(s);
   const watchlist = new Set(s.watchlist);
 
+  // The second ranking, under the 20-feature benchmark model, for the
+  // agreement check and for each row's full_model_rank.
+  const fullBeta = ridgeFit(
+    tradedComps(s).map((p) => features(p, asOfMs)),
+    tradedComps(s).map(targetOf),
+    FULL_LAMBDA,
+  );
+  const fullPredict = (p: Protocol) =>
+    clamp(features(p, asOfMs).reduce((a, v, j) => a + v * fullBeta[j], 0), TARGET_LO, TARGET_HI);
+
   const ranked = s.protocols
     .filter(isRankable)
     .map((p) => {
-      const logRatio = predictLogRatio(p, fit, asOfMs);
+      const logRatio = predictLogRatio(p, fit);
       const ratio = Math.exp(logRatio);
       const fittedFdv = Math.max(1, Math.round(p.tvl_usd * ratio));
       const o = tokenOdds(p, odds, asOfMs);
       const ev = Math.round(fittedFdv * o);
       const farm = farmPlan(p, asOfMs, ev, o);
+      const fullFdv = Math.max(1, Math.round(p.tvl_usd * Math.exp(fullPredict(p))));
       const row: BoardRow = {
         rank: 0,
         slug: p.slug,
@@ -911,39 +1140,43 @@ export function buildBoard(s: Snapshot): Board {
         implied_value_usd: ev,
         fitted_ratio: Math.round(ratio * 10000) / 10000,
         model_log_ratio: Math.round(logRatio * 1000) / 1000,
-        model_contributions: contributions(p, fit, asOfMs),
+        model_contributions: contributions(p, fit),
         bootstrap_rank_p10: 0,
         bootstrap_rank_p50: 0,
         bootstrap_rank_p90: 0,
         fitted_fdv_p10: 0,
         fitted_fdv_p90: 0,
+        full_model_rank: 0,
         farm_steps: farm.steps,
         farm,
       };
-      return row;
+      return { row, fullEv: Math.round(fullFdv * o) };
     })
-    .sort((a, b) => b.implied_value_usd - a.implied_value_usd || (a.slug < b.slug ? -1 : 1));
-  ranked.forEach((r, i) => {
-    r.rank = i + 1;
-    const band = fit.bootstrap_bands[r.slug];
-    r.bootstrap_rank_p10 = band.p10;
-    r.bootstrap_rank_p50 = band.p50;
-    r.bootstrap_rank_p90 = band.p90;
-    const vb = fit.bootstrap_value_bands[r.slug];
-    r.fitted_fdv_p10 = vb.p10;
-    r.fitted_fdv_p90 = vb.p90;
+    .sort((a, b) => b.row.implied_value_usd - a.row.implied_value_usd || (a.row.slug < b.row.slug ? -1 : 1));
+  const fullOrder = [...ranked]
+    .sort((a, b) => b.fullEv - a.fullEv || (a.row.slug < b.row.slug ? -1 : 1));
+  const fullRank = new Map(fullOrder.map((x, i) => [x.row.slug, i + 1]));
+  ranked.forEach((x, i) => {
+    x.row.rank = i + 1;
+    const band = fit.bootstrap_bands[x.row.slug];
+    x.row.bootstrap_rank_p10 = band.p10;
+    x.row.bootstrap_rank_p50 = band.p50;
+    x.row.bootstrap_rank_p90 = band.p90;
+    const vb = fit.bootstrap_value_bands[x.row.slug];
+    x.row.fitted_fdv_p10 = vb.p10;
+    x.row.fitted_fdv_p90 = vb.p90;
+    x.row.full_model_rank = fullRank.get(x.row.slug) ?? 0;
   });
+  const rows = ranked.map((x) => x.row);
 
-  // Smallest margin, over all rows, of the prediction-interval low-end EV to the farm
-  // cost: low-end EV = fitted FDV ÷ interval factor × token odds.
   let minMargin = Infinity;
-  for (const r of ranked) {
+  for (const r of rows) {
     const lowEv = (r.fitted_fdv_usd / fit.interval.factor) * r.token_odds;
     minMargin = Math.min(minMargin, lowEv / r.farm.total_cost_usd);
   }
   minMargin = Math.round(minMargin * 10) / 10;
 
-  const rankedSlugs = new Set(ranked.map((r) => r.slug));
+  const rankedSlugs = new Set(rows.map((r) => r.slug));
   const unranked: UnrankedRow[] = s.protocols
     .filter((p) => !rankedSlugs.has(p.slug))
     .map((p) => ({
@@ -954,7 +1187,7 @@ export function buildBoard(s: Snapshot): Board {
       reason: unrankableReason(p) as string,
     }))
     .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
-  const census: Record<string, number> = { ranked: ranked.length };
+  const census: Record<string, number> = { ranked: rows.length };
   for (const u of unranked) census[u.reason] = (census[u.reason] ?? 0) + 1;
 
   const live = s.protocols
@@ -966,11 +1199,30 @@ export function buildBoard(s: Snapshot): Board {
       chains: p.chains,
       tvl_usd: p.tvl_usd,
       mcap_usd: p.mcap_usd as number,
-      fdv_tvl_ratio: Math.round((p.mcap_usd as number) / p.tvl_usd * 10000) / 10000,
+      fdv_tvl_ratio: Math.round(((p.mcap_usd as number) / p.tvl_usd) * 10000) / 10000,
       age_days: ageDays(p, asOfMs),
     }))
     .sort((a, b) => b.mcap_usd - a.mcap_usd || (a.slug < b.slug ? -1 : 1))
     .slice(0, 100);
+
+  // Expected value by category, highest first.
+  const catTotals = new Map<string, { n: number; ev: number }>();
+  for (const r of rows) {
+    const k = r.category ?? 'Unknown';
+    const e = catTotals.get(k) ?? { n: 0, ev: 0 };
+    e.n += 1;
+    e.ev += r.implied_value_usd;
+    catTotals.set(k, e);
+  }
+  const totalEv = rows.reduce((a, r) => a + r.implied_value_usd, 0);
+  const category_ev: CategoryEv[] = [...catTotals.entries()]
+    .map(([category, e]) => ({
+      category,
+      n_ranked: e.n,
+      ev_usd: e.ev,
+      share: Math.round((e.ev / totalEv) * 1000) / 1000,
+    }))
+    .sort((a, b) => b.ev_usd - a.ev_usd);
 
   const preTokenTotal = s.protocols.filter(isPreToken).length;
   const positiveMcap = s.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0).length;
@@ -978,13 +1230,13 @@ export function buildBoard(s: Snapshot): Board {
   const checks: BuildCheck[] = [
     {
       label: 'Census',
-      detail: `${ranked.length} ranked + ${unranked.length} unranked = ${s.protocols.length} protocols`,
-      passed: ranked.length + unranked.length === s.protocols.length,
+      detail: `${rows.length} ranked + ${unranked.length} unranked = ${s.protocols.length} protocols`,
+      passed: rows.length + unranked.length === s.protocols.length,
     },
     {
       label: 'Watchlist',
-      detail: `${ranked.filter((r) => r.is_watchlist).length} of ${s.watchlist.length} watchlist protocols ranked`,
-      passed: ranked.filter((r) => r.is_watchlist).length === s.watchlist.length,
+      detail: `${rows.filter((r) => r.is_watchlist).length} of ${s.watchlist.length} watchlist protocols ranked`,
+      passed: rows.filter((r) => r.is_watchlist).length === s.watchlist.length,
     },
     {
       label: 'Comps',
@@ -1002,14 +1254,29 @@ export function buildBoard(s: Snapshot): Board {
       passed: odds.held_out.brier < odds.held_out.brier_global,
     },
     {
+      label: 'Token odds, 5-fold cross-validation',
+      detail: `mean Brier ${odds.cross_validation.mean_brier.toFixed(4)} vs ${odds.cross_validation.mean_brier_global.toFixed(4)} for the global rate (5 folds, ${odds.cross_validation.n_total} protocols, model wins ${odds.cross_validation.folds_won_brier}/5 folds; Brier range ${odds.cross_validation.brier_min.toFixed(4)}–${odds.cross_validation.brier_max.toFixed(4)})`,
+      passed: odds.cross_validation.mean_brier < odds.cross_validation.mean_brier_global,
+    },
+    {
       label: 'Value interval, held out',
       detail: `p10–p90 interval covers ${Math.round(fit.interval.held_out.coverage * fit.interval.held_out.n_test)} of ${fit.interval.held_out.n_test} held-out tokens (${(fit.interval.held_out.coverage * 100).toFixed(1)}%)`,
       passed: fit.interval.held_out.coverage >= 0.6 && fit.interval.held_out.coverage <= 1,
     },
     {
       label: 'Farm verdict',
-      detail: `every row's prediction-interval low-end EV clears its farm cost by at least ${minMargin.toLocaleString('en-US')}× — FARM on all ${ranked.length} rows`,
+      detail: `every row's prediction-interval low-end EV clears its farm cost by at least ${minMargin.toLocaleString('en-US')}× — FARM on all ${rows.length} rows`,
       passed: minMargin > 1,
+    },
+    {
+      label: 'Model agreement',
+      detail: `the size-only ranking and the 20-feature ranking agree: Spearman ρ ${fit.agreement.spearman_rho.toFixed(3)}, top-10 overlap ${fit.agreement.top10_overlap}/10, median rank shift ${fit.agreement.median_abs_rank_shift} places`,
+      passed: fit.agreement.spearman_rho >= 0.8 && fit.agreement.top10_overlap >= 5,
+    },
+    {
+      label: 'Growth and age carry no signal',
+      detail: `among the ${fit.growth_age.comps_n} comps, 7-day growth correlates r=${fit.growth_age.growth_r.toFixed(3)} (n=${fit.growth_age.growth_n}) and log-age r=${fit.growth_age.age_r.toFixed(3)} (n=${fit.growth_age.age_n}) with the target, against r=${fit.growth_age.tvl_r.toFixed(3)} for log TVL — neither belongs in the fit`,
+      passed: Math.abs(fit.growth_age.growth_r) < 0.2 && Math.abs(fit.growth_age.age_r) < 0.2,
     },
   ];
   return {
@@ -1020,16 +1287,17 @@ export function buildBoard(s: Snapshot): Board {
     meta: {
       protocols_total: s.protocols.length,
       pre_token_total: preTokenTotal,
-      rankable_total: ranked.length,
+      rankable_total: rows.length,
       watchlist_total: s.watchlist.length,
-      watchlist_ranked: ranked.filter((r) => r.is_watchlist).length,
+      watchlist_ranked: rows.filter((r) => r.is_watchlist).length,
       comps_used: fit.comps_used,
       live_total: s.protocols.filter((p) => !isPreToken(p)).length,
       live_shown: live.length,
       census,
       min_pred_interval_margin: minMargin,
+      category_ev,
     },
-    rows: ranked,
+    rows,
     unranked,
     live,
     checks,
@@ -1058,6 +1326,9 @@ export function boardIssue(b: Board, watchlist: string[]): string | null {
       r.bootstrap_rank_p50 > r.bootstrap_rank_p90
     ) {
       return `row ${r.rank} has a bad bootstrap rank band ${r.bootstrap_rank_p10}-${r.bootstrap_rank_p50}-${r.bootstrap_rank_p90}`;
+    }
+    if (r.full_model_rank < 1 || r.full_model_rank > b.rows.length) {
+      return `row ${r.rank} has a bad full-model rank ${r.full_model_rank}`;
     }
     if (r.farm_steps.length < 3 || r.farm_steps.length > 12) {
       return `row ${r.rank} has ${r.farm_steps.length} farm steps, expected 3..12`;

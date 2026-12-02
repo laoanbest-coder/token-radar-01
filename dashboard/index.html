@@ -23,6 +23,11 @@
 
 <section id="tab-board">
   <div class="lede" id="lede"></div>
+  <h2 class="shorthead">Farm these first — the top 10 by expected value</h2>
+  <p class="shortsub" id="shortsub"></p>
+  <div class="shortlist" id="shortlist"></div>
+  <h2 class="shorthead">Where the value sits</h2>
+  <div class="catstrip" id="catstrip"></div>
   <div class="kpi" id="kpi"></div>
   <div class="integrity" id="integrity"></div>
   <div class="controls">
@@ -48,7 +53,7 @@
     </tr></thead>
     <tbody id="rows"></tbody>
   </table></div>
-  <p class="note">Expected value = token odds × fitted launch value. Farm cost = capital + gas. Net EV subtracts the farm cost. Rank range is the p10–p90 band of the row's rank over 200 bootstrap refits of the model — a narrow band means the rank is stable, not that the value is precise. A protocol “records no token” in the snapshot; that is not a claim it has none.</p>
+  <p class="note">Expected value = token odds × fitted launch value. Farm cost = capital + gas. Net EV subtracts the farm cost. Rank range is the p10–p90 band of the row's rank over 200 bootstrap refits of the model — a narrow band means the rank is stable, not that the value is precise. The bar under each shortlist card's expected value is the row's p10–p90 prediction interval (fitted ÷10.49 to ×10.49), drawn on a log scale. A protocol “records no token” in the snapshot; that is not a claim it has none.</p>
 </section>
 
 <section id="tab-live" hidden>
@@ -62,6 +67,13 @@
 <section id="tab-model" hidden>
   <h2>How the numbers are made</h2>
   <div id="model"></div>
+  <h3>The fit, drawn</h3>
+  <p>Each dot is one of the <span id="scatterN"></span> traded comps: log<sub>10</sub> TVL against log(market cap / TVL). The line is the fitted ridge. The scatter is the whole story in one picture — the slope is real, and so is the spread around it.</p>
+  <div class="scatterwrap" id="scatter"></div>
+  <h3>Does the ranking survive a different model?</h3>
+  <div id="agreement"></div>
+  <h3>Growth and age, tested</h3>
+  <div id="growthage"></div>
   <h3>Try it yourself</h3>
   <p>Move the slider to change the size slope — the one fitted number the whole board hangs on — and see how the board changes. The fitted slope is shown as the default. A flatter slope (closer to 0) says big protocols are worth nearly as much per TVL dollar as small ones; a steeper slope says value concentrates in the small.</p>
   <div class="sandbox">

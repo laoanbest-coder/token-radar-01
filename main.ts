@@ -1,13 +1,14 @@
-// radar-4 entrypoint: build the token launch radar from the snapshot.
+// radar-5 entrypoint: build the token launch radar from the snapshot.
 //   node main.ts [--input path] [--output dir]
 //   MAKEFUN_OUTPUT_DIR overrides the output directory (default /output).
-// Reads the snapshot, fits the launch model, writes board.json, data.js, copies
-// dashboard/ into the output directory, decodes screenshots/ (*.png.b64, single-line
-// base64 — the repo ships the shots as text because the push path cannot carry binary
-// files) into the output's screenshots/ as PNGs, and writes dossier.json.
-// Exits 1 when the board fails its own gate or fewer than 3 screenshots are present.
-// Node 22+, standard library only, no network, no clock, no randomness: two runs
-// over the same snapshot produce byte-identical outputs.
+// Reads the snapshot, fits the launch model, writes board.json and data.js,
+// copies dashboard/ into the output directory, decodes screenshots/
+// (*.png.b64, single-line base64 — the repo ships the shots as text because
+// the push path cannot carry binary files) into the output's screenshots/ as
+// PNGs, and writes dossier.json. Exits 1 when the board fails its own gate
+// or fewer than 3 screenshots are present.
+// Node 22+, standard library only, no network, no clock, no randomness:
+// two runs over the same snapshot produce byte-identical outputs.
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -96,8 +97,12 @@ function main(): void {
   console.log(`census: ${board.meta.protocols_total} accounted (${board.meta.census.ranked} ranked, ${board.meta.census.live_token ?? 0} live, ${board.unranked.length - (board.meta.census.live_token ?? 0)} pre-token excluded)`);
   console.log(`model: ridge lambda ${board.model.lambda}, ${board.model.comps_used} comps, LOO R2 ${board.model.loo.r2.toFixed(3)}, held-out R2 ${board.model.held_out.r2.toFixed(3)}, time-splits ${board.model.time_splits.map((t) => t.r2.toFixed(2)).join('/')}`);
   console.log(`odds: held-out Brier ${board.odds_model.held_out.brier.toFixed(4)} vs global ${board.odds_model.held_out.brier_global.toFixed(4)}, log-loss ${board.odds_model.held_out.log_loss.toFixed(4)} vs ${board.odds_model.held_out.log_loss_global.toFixed(4)} (n=${board.odds_model.held_out.n_test})`);
+  const cv = board.odds_model.cross_validation;
+  console.log(`odds CV: 5-fold mean Brier ${cv.mean_brier.toFixed(4)} vs global ${cv.mean_brier_global.toFixed(4)} (range ${cv.brier_min.toFixed(4)}–${cv.brier_max.toFixed(4)}, model wins ${cv.folds_won_brier}/5 folds), mean log-loss ${cv.mean_log_loss.toFixed(4)} vs ${cv.mean_log_loss_global.toFixed(4)} (wins ${cv.folds_won_log_loss}/5 folds)`);
   console.log(`interval: p10-p90 x${board.model.interval.factor}, LOO coverage ${board.model.interval.loo_coverage.toFixed(3)}, held-out coverage ${board.model.interval.held_out.coverage.toFixed(3)} (n=${board.model.interval.held_out.n_test})`);
   console.log(`bootstrap: ${board.model.bootstrap.resamples} refits, median rank band ${board.model.bootstrap.median_band_width}, max ${board.model.bootstrap.max_band_width}`);
+  console.log(`agreement: Spearman rho ${board.model.agreement.spearman_rho.toFixed(3)} vs the 20-feature ranking, top-10 overlap ${board.model.agreement.top10_overlap}/10, median rank shift ${board.model.agreement.median_abs_rank_shift}`);
+  console.log(`growth/age: growth r=${board.model.growth_age.growth_r.toFixed(3)} (n=${board.model.growth_age.growth_n}), log-age r=${board.model.growth_age.age_r.toFixed(3)} (n=${board.model.growth_age.age_n}), log-TVL r=${board.model.growth_age.tvl_r.toFixed(3)}`);
   console.log(`farm: min prediction-interval low-end margin ${board.meta.min_pred_interval_margin}x — FARM on all ${board.rows.length} rows`);
   console.log(`checks: ${board.checks.filter((c) => c.passed).length}/${board.checks.length} build checks passed`);
   console.log(`top EV: ${board.rows[0].name} $${board.rows[0].implied_value_usd.toLocaleString('en-US')}`);

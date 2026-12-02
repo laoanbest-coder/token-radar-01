@@ -7,10 +7,34 @@ header h1{font-size:28px;margin:0 0 2px}
 .tabs button{padding:8px 16px;border:1px solid #c9c2b2;background:#efece3;border-radius:6px 6px 0 0;cursor:pointer;font-size:15px}
 .tabs button.active{background:#1c2333;color:#fff;border-color:#1c2333}
 .lede{background:#fff;border:1px solid #d8d2c2;border-left:4px solid #b3541e;padding:12px 14px;margin:0 0 12px;font-size:15px}
+.shorthead{font-size:17px;margin:16px 0 4px}
+.shortsub{margin:0 0 10px;font-size:13px;color:#5a6478}
+.shortlist{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:0 0 6px}
+.card{background:#fff;border:1px solid #d8d2c2;border-top:3px solid #b3541e;padding:10px 12px;cursor:pointer}
+.card:hover{border-color:#1c2333}
+.card .rank{font-size:12px;color:#5a6478}
+.card .rank b{color:#b3541e;font-size:14px}
+.card h3{margin:2px 0 0;font-size:15px}
+.card .slug{font-size:12px;color:#5a6478;margin-bottom:6px}
+.card .ev{font-size:21px;font-weight:700}
+.card .ev small{font-size:12px;font-weight:400;color:#5a6478}
+.card .meta{font-size:12px;color:#39415a;margin-top:2px}
+.card .bar{position:relative;height:6px;background:#eee9db;border-radius:3px;margin:8px 0 4px}
+.card .bar i{position:absolute;top:0;bottom:0;background:#b3541e;border-radius:3px;opacity:.55}
+.card .bar b{position:absolute;top:-2px;width:2px;height:10px;background:#1c2333}
+.card .barlab{font-size:11px;color:#5a6478}
+.card .farm{font-size:12px;margin-top:6px}
+.card .farm b{color:#1d6b2f}
+.catstrip{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
+.catstrip .cat{background:#fff;border:1px solid #d8d2c2;padding:8px 12px;min-width:170px;flex:1}
+.catstrip .cat b{display:block;font-size:15px}
+.catstrip .cat span{font-size:12px;color:#5a6478}
+.catstrip .cat .track{height:6px;background:#eee9db;border-radius:3px;margin-top:6px}
+.catstrip .cat .track i{display:block;height:6px;background:#1c2333;border-radius:3px}
 .controls{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:0 0 8px}
 .controls label{font-size:13px;color:#39415a}
 .controls input[type=search],.controls select{padding:6px 8px;border:1px solid #b9b2a0;border-radius:4px;font-size:14px;background:#fff}
-.kpi{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
+.kpi{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 10px}
 .kpi div{background:#fff;border:1px solid #d8d2c2;border-top:3px solid #1c2333;padding:8px 12px;min-width:150px;flex:1}
 .kpi b{display:block;font-size:19px}
 .kpi span{font-size:12px;color:#5a6478}
@@ -22,7 +46,7 @@ header h1{font-size:28px;margin:0 0 2px}
 dialog td{white-space:normal}
 .tablewrap{overflow-x:auto;background:#fff;border:1px solid #d8d2c2}
 table{border-collapse:collapse;width:100%;font-size:13px}
-th,td{padding:6px 7px;border-bottom:1px solid #e6e1d3;text-align:right;white-space:nowrap}
+th,td{padding:6px 5px;border-bottom:1px solid #e6e1d3;text-align:right;white-space:nowrap}
 th:first-child,td:first-child{text-align:right}
 th:nth-child(2),td:nth-child(2),th:nth-child(3),td:nth-child(3),th:nth-child(4),td:nth-child(4){text-align:left}
 thead th{background:#1c2333;color:#fff;position:sticky;top:0}
@@ -39,6 +63,8 @@ h3{font-size:16px;margin:16px 0 6px}
 #model table{width:auto}
 #model td,#model th{text-align:left}
 #model td.num{text-align:right}
+.scatterwrap{background:#fff;border:1px solid #d8d2c2;padding:10px 12px;margin:0 0 12px}
+.scatterwrap svg{display:block;max-width:100%;height:auto}
 .sandbox{display:flex;gap:24px;flex-wrap:wrap}
 .sandbox label{font-size:14px}
 dialog{max-width:720px;width:92%;max-height:88vh;overflow-y:auto;border:1px solid #1c2333;border-radius:8px;padding:18px}
@@ -50,4 +76,6 @@ dialog td.num{text-align:right}
 ol.steps{padding-left:20px}
 ol.steps li{margin:6px 0}
 .warn{background:#fdf3e7;border:1px solid #e0b27a;padding:10px 12px;border-radius:4px}
-@media(max-width:700px){body{padding:10px}header h1{font-size:22px}}
+@media(max-width:1100px){.shortlist{grid-template-columns:repeat(3,1fr)}}
+body.table-first .lede,body.table-first .shorthead,body.table-first .shortsub,body.table-first .shortlist,body.table-first .catstrip,body.table-first .kpi,body.table-first .integrity{display:none}
+@media(max-width:700px){body{padding:10px}header h1{font-size:22px}.shortlist{grid-template-columns:repeat(2,1fr)}}

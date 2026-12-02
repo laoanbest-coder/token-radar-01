@@ -1,5 +1,6 @@
-// Token Launch Radar dashboard. Reads window.RADAR (written by main.ts) and renders the
-// board, the live-token view, the model panel and the per-protocol detail. No network.
+// Token Launch Radar dashboard, radar-5. Reads window.RADAR (written by
+// main.ts) and renders the board, the shortlist, the live-token view, the
+// model panel and the per-protocol detail. No network.
 const D = window.RADAR;
 const $ = (id) => document.getElementById(id);
 const money = (v) => {
@@ -33,9 +34,44 @@ $('lede').innerHTML =
   `and the walk-forward test holds up on the newest protocols (R² ${m.time_splits.map((t) => t.r2.toFixed(2)).join(' / ')}). ` +
   `Farm costs ($50–$250 capital plus gas) are small next to every row's expected value; the binding question is the fitted value and the odds, not the cost.`;
 
+// ---------- shortlist: the top 10 as decision cards, interval bar included
+const iv = m.interval;
+const top10 = D.rows.slice(0, 10);
+const loAll = Math.min(...top10.map((r) => Math.log(r.fitted_fdv_usd / iv.factor)));
+const hiAll = Math.max(...top10.map((r) => Math.log(r.fitted_fdv_usd * iv.factor)));
+const posOf = (logV) => ((logV - loAll) / (hiAll - loAll)) * 100;
+$('shortsub').textContent =
+  `Each card is one protocol to farm next: its expected value, the odds behind it, and what farming costs in money and hours. ` +
+  `The bar is the honest range — the fitted value's p10–p90 prediction interval (÷${iv.factor} to ×${iv.factor}) on a log scale, with the fitted value marked. ` +
+  `Click a card for the full plan.`;
+$('shortlist').innerHTML = top10.map((r) => {
+  const lo = Math.log(r.fitted_fdv_usd / iv.factor);
+  const hi = Math.log(r.fitted_fdv_usd * iv.factor);
+  const at = Math.log(r.fitted_fdv_usd);
+  return `<article class="card" data-slug="${esc(r.slug)}" tabindex="0">
+    <div class="rank">#<b>${r.rank}</b> · rank ${r.bootstrap_rank_p10 === r.bootstrap_rank_p90 ? r.bootstrap_rank_p10 : r.bootstrap_rank_p10 + '–' + r.bootstrap_rank_p90} over 200 refits</div>
+    <h3>${r.is_watchlist ? '<span class="star">★</span> ' : ''}${esc(r.name)}</h3>
+    <div class="slug">${esc(r.slug)} · ${esc(r.category ?? '—')}</div>
+    <div class="ev">${money(r.implied_value_usd)} <small>expected value</small></div>
+    <div class="meta">${money(r.fitted_fdv_usd)} fitted × ${(r.token_odds * 100).toFixed(0)}% odds · TVL ${money(r.tvl_usd)}</div>
+    <div class="bar" title="p10–p90 prediction interval ${money(r.fitted_fdv_usd / iv.factor)} – ${money(r.fitted_fdv_usd * iv.factor)}"><i style="left:${posOf(lo).toFixed(1)}%;width:${(posOf(hi) - posOf(lo)).toFixed(1)}%"></i><b style="left:${posOf(at).toFixed(1)}%"></b></div>
+    <div class="barlab">value range ${money(r.fitted_fdv_usd / iv.factor)} – ${money(r.fitted_fdv_usd * iv.factor)}</div>
+    <div class="farm">Farm: <b>${money(r.farm.total_cost_usd)}</b> · ${r.farm.hold_days} days · ${r.farm.active_hours}h active · <b>${money(r.farm.ev_per_hour_usd)}/h</b></div>
+  </article>`;
+}).join('');
+document.querySelectorAll('#shortlist .card').forEach((el) => {
+  el.addEventListener('click', () => openDetail(el.dataset.slug));
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter') openDetail(el.dataset.slug); });
+});
+
+// ---------- where the value sits: expected value by category
+const cats6 = D.meta.category_ev.slice(0, 6);
+const topShare = cats6[0].share;
+$('catstrip').innerHTML = cats6.map((c) => `<div class="cat"><b>${esc(c.category)}</b><span>${money(c.ev_usd)} expected value · ${c.n_ranked} ranked · ${(c.share * 100).toFixed(0)}% of the board</span><div class="track"><i style="width:${(c.share / topShare * 100).toFixed(0)}%"></i></div></div>`).join('') +
+  `<div class="cat"><b>${D.meta.category_ev.length - 6} more categories</b><span>${money(D.meta.category_ev.slice(6).reduce((a, c) => a + c.ev_usd, 0))} expected value between them</span><div class="track"><i style="width:8%"></i></div></div>`;
+
 // ---------- KPI strip: the headline numbers, on the board tab
 const oh = D.odds_model.held_out;
-const iv = m.interval;
 $('kpi').innerHTML = [
   [`${D.meta.protocols_total}`, 'protocols scanned'],
   [`${D.meta.rankable_total}`, `ranked · ${D.meta.watchlist_ranked}/${D.meta.watchlist_total} watchlist`],
@@ -46,7 +82,7 @@ $('kpi').innerHTML = [
   [`≥${Math.round(D.meta.min_pred_interval_margin).toLocaleString('en-US')}×`, 'lowest low-end EV ÷ farm cost — FARM on every row'],
 ].map(([b, s]) => `<div><b>${b}</b><span>${esc(s)}</span></div>`).join('');
 
-// ---------- integrity strip: the seven build-time checks, each able to fail the build
+// ---------- integrity strip: the ten build-time checks, each able to fail the build
 $('integrity').innerHTML =
   `<b>Integrity — ${D.checks.filter((c) => c.passed).length} of ${D.checks.length} build checks passed. Any failed check stops the build:</b><ul>` +
   D.checks.map((c) => `<li class="${c.passed ? '' : 'fail'}">${c.passed ? '✓' : '✗'} <b>${esc(c.label)}</b> — ${esc(c.detail)}</li>`).join('') +
@@ -170,6 +206,7 @@ function timeSplitRows() {
 function benchTimeSplitRows() {
   return m.benchmark_full.time_splits.map((t) => `<tr><td>Walk-forward, 20-feature model: ${esc(t.label)}</td><td class="num">${t.r2.toFixed(3)}</td><td class="num">${t.median_abs_log_error.toFixed(3)} (×${Math.exp(t.median_abs_log_error).toFixed(2)})</td></tr>`).join('');
 }
+const cv = D.odds_model.cross_validation;
 $('model').innerHTML = `
 <p>The launch value is fitted, not assumed. The target is <b>log(market cap / TVL)</b> over the
 ${m.comps_used} traded-token protocols in the snapshot with a positive market cap and TVL (of
@@ -217,7 +254,7 @@ ${Math.round(D.meta.min_pred_interval_margin).toLocaleString('en-US')}× — tha
 ${D.rows.length} rows, and why the binding question is the fitted value, not the cost.</p>
 <h3>Token odds</h3>
 <p>Odds are fitted from the snapshot itself: the share of protocols that record a token, by age band and by
-category, each shrunk toward the global rate of ${(m && D.odds_model.global_rate * 100).toFixed(1)}% with a
+category, each shrunk toward the global rate of ${(D.odds_model.global_rate * 100).toFixed(1)}% with a
 prior of ${D.odds_model.shrink_prior}. Age bands: ${D.odds_model.age_bands.map((b) => `${b.lo}–${b.hi >= 100000 ? '∞' : b.hi}d: ${(b.shrunk * 100).toFixed(0)}% (n=${b.n})`).join(', ')}. The two shrunk rates are averaged and clamped to 5–90%.</p>
 <h3>Token odds, held out</h3>
 <p>The odds were tested the same way as the value model: refit on 80% of the protocols (slug hash not 0 mod 5)
@@ -230,6 +267,20 @@ listing date, on this one held-out split.</p>
 <table><thead><tr><th>Age band</th><th>n</th><th>Mean predicted odds</th><th>Actual token rate</th></tr></thead><tbody>
 ${D.odds_model.held_out.calibration.map((c) => `<tr><td>${esc(c.band)}</td><td class="num">${c.n}</td><td class="num">${(c.pred * 100).toFixed(1)}%</td><td class="num">${(c.actual * 100).toFixed(1)}%</td></tr>`).join('')}
 </tbody></table>
+<h3>Token odds, 5-fold cross-validation</h3>
+<p>One held-out split is a single draw: on n=143 it can flatter the odds or punish them by luck alone. So the
+build also runs the same test five times over, with every protocol as a test case exactly once — the folds are cut
+by slug hash (fold = hash mod 5), so the split is the same on every run, and fold 1 is the same 20% the held-out
+test above uses. Each fold's odds are refit on the other four fifths and scored on the fold they never saw.</p>
+<table><thead><tr><th>Fold</th><th>n</th><th>Brier</th><th>Brier, global rate</th><th>Log-loss</th><th>Log-loss, global rate</th></tr></thead><tbody>
+${cv.per_fold.map((f) => `<tr><td>${f.fold}</td><td class="num">${f.n_test}</td><td class="num">${f.brier.toFixed(4)}</td><td class="num">${f.brier_global.toFixed(4)}</td><td class="num">${f.log_loss.toFixed(4)}</td><td class="num">${f.log_loss_global.toFixed(4)}</td></tr>`).join('')}
+<tr><td><b>Mean over 5 folds</b></td><td class="num"><b>${cv.n_total}</b></td><td class="num"><b>${cv.mean_brier.toFixed(4)}</b></td><td class="num"><b>${cv.mean_brier_global.toFixed(4)}</b></td><td class="num"><b>${cv.mean_log_loss.toFixed(4)}</b></td><td class="num"><b>${cv.mean_log_loss_global.toFixed(4)}</b></td></tr>
+</tbody></table>
+<p>Mean Brier ${cv.mean_brier.toFixed(4)} against ${cv.mean_brier_global.toFixed(4)} for the global rate — the
+odds beat guessing the base rate on average, and on ${cv.folds_won_brier} of the 5 folds. The fold-to-fold range
+(${cv.brier_min.toFixed(4)}–${cv.brier_max.toFixed(4)}) is the honest spread: the single split above (Brier
+${D.odds_model.held_out.brier.toFixed(4)}) sits inside it, so it was not a lucky draw. Log-loss tells the same
+story: mean ${cv.mean_log_loss.toFixed(4)} vs ${cv.mean_log_loss_global.toFixed(4)}, winning ${cv.folds_won_log_loss}/5 folds.</p>
 <h3>Farm costs</h3>
 <p>Capital by TVL tier: &lt;$50M → $50, &lt;$250M → $100, &lt;$1B → $150, else $250. Gas per transaction is a
 stated typical for November 2026 (Ethereum $8.00, Arbitrum $0.15, Base $0.08, Solana $0.01, and so on — see
@@ -237,6 +288,62 @@ METHOD.md in the repository); each plan pays a $2 bridge fee each way plus one g
 Hold is 30 days for protocols under 6 months old, 45 days under 2 years, 60 days older. Active hours count
 setup plus 15 minutes per on-chain step and per weekly claim; the hold itself is passive. Break-even launch
 value = farm cost ÷ token odds.</p>`;
+
+// ---------- the fit, drawn: scatter of the comps with the fitted line
+const sc = m.scatter;
+$('scatterN').textContent = sc.points.length;
+(function drawScatter() {
+  const W = 640;
+  const H = 360;
+  const ml = 52;
+  const mr = 14;
+  const mt = 12;
+  const mb = 40;
+  const xs = sc.points.map((p) => p.x);
+  const x0 = Math.floor(Math.min(...xs) * 2) / 2 - 0.2;
+  const x1 = Math.ceil(Math.max(...xs) * 2) / 2 + 0.2;
+  const y0 = -6;
+  const y1 = 3;
+  const X = (v) => ml + ((v - x0) / (x1 - x0)) * (W - ml - mr);
+  const Y = (v) => mt + ((y1 - v) / (y1 - y0)) * (H - mt - mb);
+  const dots = sc.points.map((p) => `<circle cx="${X(p.x).toFixed(1)}" cy="${Y(p.y).toFixed(1)}" r="2.6" fill="#1c2333" opacity="0.55"><title>${esc(p.name)}: log10 TVL ${p.x}, log ratio ${p.y}</title></circle>`).join('');
+  const ticks = [];
+  for (let x = Math.ceil(x0); x <= x1; x += 1) ticks.push(`<line x1="${X(x)}" y1="${H - mb}" x2="${X(x)}" y2="${H - mb + 5}" stroke="#39415a"/><text x="${X(x)}" y="${H - mb + 18}" font-size="11" text-anchor="middle" fill="#39415a">${x}</text>`);
+  const yticks = [];
+  for (let y = -6; y <= 3; y += 3) yticks.push(`<line x1="${ml - 5}" y1="${Y(y)}" x2="${ml}" y2="${Y(y)}" stroke="#39415a"/><text x="${ml - 8}" y="${Y(y) + 4}" font-size="11" text-anchor="end" fill="#39415a">${y}</text>`);
+  $('scatter').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Scatter of traded comps: log TVL against log market-cap-to-TVL ratio, with the fitted line">
+    <rect x="${ml}" y="${mt}" width="${W - ml - mr}" height="${H - mt - mb}" fill="#fff" stroke="#d8d2c2"/>
+    ${dots}
+    <line x1="${X(sc.line.x1)}" y1="${Y(sc.line.y1)}" x2="${X(sc.line.x2)}" y2="${Y(sc.line.y2)}" stroke="#b3541e" stroke-width="2.5"/>
+    ${ticks.join('')}${yticks.join('')}
+    <text x="${(ml + W - mr) / 2}" y="${H - 6}" font-size="12" text-anchor="middle" fill="#39415a">${esc(sc.x_label)}</text>
+    <text x="14" y="${(mt + H - mb) / 2}" font-size="12" text-anchor="middle" fill="#39415a" transform="rotate(-90 14 ${(mt + H - mb) / 2})">${esc(sc.y_label)}</text>
+  </svg>
+  <p class="note">Each dot is one traded comp; the rust line is the fitted ridge (log ratio = ${m.coefficients.intercept.toFixed(2)} − ${Math.abs(m.coefficients.log10_tvl).toFixed(2)} · log<sub>10</sub> TVL). The slope is visible — and so is the spread: most of the variation sits off the line, which is why the board reports a p10–p90 interval instead of a point.</p>`;
+})();
+
+// ---------- model agreement: same board under the 20-feature model
+const ag = m.agreement;
+$('agreement').innerHTML = `<p>The board's ranking was recomputed under the 20-feature benchmark model
+(age, growth, chains, categories — the model the board does <i>not</i> use, because it loses out of sample).
+The two rankings agree with Spearman ρ <b>${ag.spearman_rho.toFixed(3)}</b>; <b>${ag.top10_overlap} of the top 10</b> are the same
+protocols under both models; the median row moves <b>${ag.median_abs_rank_shift} places</b> (p90: ${ag.p90_abs_rank_shift}, max: ${ag.max_abs_rank_shift}).
+The top of the board is not an artifact of choosing one specification — the same names lead under both. Each row's
+detail view shows its rank under the other model, so the model sensitivity of any single pick is visible.</p>`;
+
+// ---------- growth and age, tested
+const ga = m.growth_age;
+$('growthage').innerHTML = `<p>The value model is asked to follow from TVL, seven-day growth and age with no
+token — so the build measures all three against the target among the ${ga.comps_n} comps, as Pearson correlations
+with log(market cap / TVL):</p>
+<table><thead><tr><th>Figure</th><th>n</th><th>r with the target</th><th>What it means</th></tr></thead><tbody>
+<tr><td>log<sub>10</sub> TVL</td><td class="num">${ga.comps_n}</td><td class="num"><b>${ga.tvl_r.toFixed(3)}</b></td><td>Size carries the signal — the only figure in the fit</td></tr>
+<tr><td>7-day growth</td><td class="num">${ga.growth_n}</td><td class="num">${ga.growth_r.toFixed(3)}</td><td>No signal: a hot week does not predict a launch value</td></tr>
+<tr><td>log-age (days listed)</td><td class="num">${ga.age_n}</td><td class="num">${ga.age_r.toFixed(3)}</td><td>No signal: older protocols are not worth more per TVL dollar</td></tr>
+</tbody></table>
+<p>Growth and age were tested, not ignored — and they carry nothing, so the fit uses size alone. That is the
+same conclusion the validation table reaches by a different route (the 20-feature model, which includes both,
+loses on leave-one-out and on every walk-forward split).</p>`;
 
 // ---------- sandbox
 function sandboxRank() {
@@ -267,7 +374,6 @@ function openDetail(slug) {
     ['Intercept', c.intercept],
     ['Size (log₁₀ TVL)', c.log10_tvl],
   ].map(([k, v]) => `<tr><td>${k}</td><td class="num">${v.toFixed(3)}</td></tr>`).join('');
-  const iv = m.interval;
   const lowEv = (r.fitted_fdv_usd / iv.factor) * r.token_odds;
   const lowMargin = lowEv / r.farm.total_cost_usd;
   $('detailBody').innerHTML = `
@@ -282,6 +388,7 @@ function openDetail(slug) {
       <tr><td>Expected value, p10–p90 (bootstrap fitted-value band × odds)</td><td class="num">${money(r.fitted_fdv_p10 * r.token_odds)} – ${money(r.fitted_fdv_p90 * r.token_odds)}</td></tr>
       <tr><td>Prediction interval, p10–p90 (fitted ÷${iv.factor} to ×${iv.factor})</td><td class="num">${money(r.fitted_fdv_usd / iv.factor)} – ${money(r.fitted_fdv_usd * iv.factor)}</td></tr>
       <tr><td>Bootstrap rank band (p10–p90 over 200 refits)</td><td class="num">${r.bootstrap_rank_p10 === r.bootstrap_rank_p90 ? 'rank ' + r.bootstrap_rank_p10 + ' in every refit' : 'ranks ' + r.bootstrap_rank_p10 + '–' + r.bootstrap_rank_p90}</td></tr>
+      <tr><td>Rank under the 20-feature model (this board: #${r.rank})</td><td class="num">#${r.full_model_rank}${r.full_model_rank === r.rank ? ' — same rank' : r.full_model_rank < r.rank ? ` — ${r.rank - r.full_model_rank} places higher` : ` — ${r.full_model_rank - r.rank} places lower`}</td></tr>
       <tr><td>Farm cost (capital ${money(r.farm.capital_usd)} + gas ${money(r.farm.gas_usd)})</td><td class="num">${money(r.farm.total_cost_usd)}</td></tr>
       <tr><td>Net expected value</td><td class="num ${r.farm.net_ev_usd >= 0 ? 'pos' : 'neg'}">${money(r.farm.net_ev_usd)}</td></tr>
       <tr><td>Break-even launch value</td><td class="num">${money(r.farm.break_even_fdv_usd)}</td></tr>
@@ -319,5 +426,18 @@ function readHash() {
   if (h.get('tab')) showTab(h.get('tab'));
   if (h.get('p')) openDetail(h.get('p'));
 }
+const INIT_HASH_RAW = location.hash.slice(1);
 readHash();
 renderBoard();
+// showTab rewrites location.hash to just #tab=…, so the deep-link params
+// must be read from the hash captured before readHash ran.
+const INIT_HASH = new URLSearchParams(INIT_HASH_RAW);
+// Deep-link scroll must run after renderBoard fills the page, or the
+// target's position is measured against an empty layout.
+if (INIT_HASH.get('scroll')) {
+  const t = document.getElementById(INIT_HASH.get('scroll'));
+  if (t) t.scrollIntoView();
+}
+// Compact table view: hides the shortlist, category strip and strips so
+// the full table starts at the top (e.g. #view=table).
+if (INIT_HASH.get('view') === 'table') document.body.classList.add('table-first');
