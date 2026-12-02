@@ -1,106 +1,102 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="data:,">
-<title>Token Launch Radar — 14 November 2026</title>
+<title>Token Launch Radar</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header>
+<header class="page-head">
   <h1>Token Launch Radar</h1>
-  <p class="sub">Which pre-token protocols are worth farming, and what would a launch be worth?</p>
-  <p class="facts" id="facts"></p>
+  <p class="subtitle">Which pre-token protocols are worth farming, and what would a launch be worth?</p>
+  <p class="snapshot-line" id="snapshot-line"></p>
+  <nav class="tabs" id="tabs">
+    <button data-tab="board" class="active">Board</button>
+    <button data-tab="live">Live tokens</button>
+    <button data-tab="model">Model &amp; method</button>
+    <button data-tab="census">Census</button>
+  </nav>
 </header>
 
-<nav class="tabs" role="tablist">
-  <button data-tab="board" class="active" role="tab">Board</button>
-  <button data-tab="live" role="tab">Live tokens</button>
-  <button data-tab="model" role="tab">Model &amp; method</button>
-  <button data-tab="census" role="tab">Census</button>
-</nav>
+<main>
+  <section id="tab-board" class="tab-page">
+    <p class="lede" id="lede"></p>
+    <div class="kpi-strip" id="kpi-strip"></div>
+    <h2 class="shortlist-title">Farm these first — the top 10 by expected value</h2>
+    <p class="shortlist-note">Each card is one protocol to farm next: its expected value, the odds behind it, and what farming costs in money and hours. The bar is the honest range — the fitted value&rsquo;s p10&ndash;p90 prediction interval on a log scale, with the fitted value marked. Click a card for the full plan.</p>
+    <div class="shortlist" id="shortlist"></div>
+    <div class="cat-strip" id="cat-strip"></div>
+    <div class="filter-bar">
+      <label>Search <input id="f-search" type="search" placeholder="name or slug" autocomplete="off"></label>
+      <label>Category <select id="f-category"></select></label>
+      <label>Chain <select id="f-chain"></select></label>
+      <label class="check"><input id="f-watchlist" type="checkbox"> Watchlist only</label>
+      <label>Sort <select id="f-sort">
+        <option value="rank">Expected value (rank)</option>
+        <option value="perHour">Expected value per hour</option>
+        <option value="fitted">Fitted launch value</option>
+        <option value="tvl">TVL</option>
+        <option value="odds">Token odds</option>
+      </select></label>
+    </div>
+    <p class="count-line" id="count-line"></p>
+    <div class="table-wrap">
+      <table id="board-table">
+        <thead><tr>
+          <th class="num">#</th><th>Protocol</th><th>Category</th><th>Chains</th>
+          <th class="num">TVL</th><th class="num">7d</th><th class="num">Age</th>
+          <th class="num">Fitted launch value</th><th class="num">Token odds</th>
+          <th class="num">Expected value</th><th class="num">Farm cost</th>
+          <th class="num">Net EV</th><th class="num">$/hour</th><th></th>
+        </tr></thead>
+        <tbody id="board-body"></tbody>
+      </table>
+    </div>
+    <p class="limits-note" id="limits-note"></p>
+  </section>
 
-<section id="tab-board">
-  <div class="lede" id="lede"></div>
-  <div class="hero" id="hero"></div>
-  <h2 class="shorthead">Farm these first — the top 10 by expected value</h2>
-  <p class="shortsub" id="shortsub"></p>
-  <div class="shortlist" id="shortlist"></div>
-  <div class="limits" id="limits"></div>
-  <h2 class="shorthead">Where the value sits</h2>
-  <div class="catstrip" id="catstrip"></div>
-  <div class="kpi" id="kpi"></div>
-  <div class="integrity" id="integrity"></div>
-  <div class="controls">
-    <label>Search <input id="q" type="search" placeholder="name or slug" autocomplete="off"></label>
-    <label>Category <select id="category"><option value="">All categories</option></select></label>
-    <label>Chain <select id="chain"><option value="">All chains</option></select></label>
-    <label class="check"><input id="watchlist" type="checkbox"> Watchlist only</label>
-    <label>Sort <select id="sort">
-      <option value="rank">Expected value (rank)</option>
-      <option value="fitted">Fitted launch value</option>
-      <option value="odds">Token odds</option>
-      <option value="tvl">TVL</option>
-      <option value="netev">Net expected value</option>
-      <option value="perhour">Expected value per hour</option>
-    </select></label>
+  <section id="tab-live" class="tab-page" hidden>
+    <p class="lede" id="live-lede"></p>
+    <p class="count-line" id="live-count"></p>
+    <div class="table-wrap">
+      <table id="live-table">
+        <thead><tr>
+          <th class="num">#</th><th>Protocol</th><th>Category</th><th>Chains</th>
+          <th class="num">TVL</th><th class="num">Token mcap</th><th class="num">Mcap / TVL</th>
+        </tr></thead>
+        <tbody id="live-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-model" class="tab-page" hidden>
+    <div id="model-body"></div>
+  </section>
+
+  <section id="tab-census" class="tab-page" hidden>
+    <p class="lede" id="census-lede"></p>
+    <div class="cat-strip" id="census-strip"></div>
+    <p class="count-line" id="census-count"></p>
+    <div class="table-wrap">
+      <table id="census-table">
+        <thead><tr>
+          <th class="num">#</th><th>Protocol</th><th>Category</th><th class="num">TVL</th><th>Left out because</th>
+        </tr></thead>
+        <tbody id="census-body"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<div class="modal-backdrop" id="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true">
+    <button class="modal-close" id="modal-close" aria-label="Close">&times;</button>
+    <div id="modal-body"></div>
   </div>
-  <p class="count" id="count"></p>
-  <div class="tablewrap"><table id="board">
-    <thead><tr>
-      <th>#</th><th>Rank range</th><th>Protocol</th><th>Category</th><th>Chains</th><th>TVL</th><th>7d</th>
-      <th>Age</th><th>Fitted launch value</th><th>Token odds</th><th>Expected value</th>
-      <th>Farm cost</th><th>Net EV</th><th>$/hour</th><th></th>
-    </tr></thead>
-    <tbody id="rows"></tbody>
-  </table></div>
-  <p class="note">Expected value = token odds × fitted launch value. Farm cost = capital + gas. Net EV subtracts the farm cost. Rank range is the p10–p90 band of the row's rank over 200 bootstrap refits of the model — a narrow band means the rank is stable, not that the value is precise. The bar under each shortlist card's expected value is the row's p10–p90 prediction interval (fitted ÷10.49 to ×10.49), drawn on a log scale. A protocol “records no token” in the snapshot; that is not a claim it has none.</p>
-</section>
+</div>
 
-<section id="tab-live" hidden>
-  <p class="lede">Live tokens are shown separately: they already trade, so they are not ranked for a launch. The top 100 by market cap are listed, with the FDV/TVL ratio the launch model was fitted on.</p>
-  <div class="tablewrap"><table id="live">
-    <thead><tr><th>#</th><th>Protocol</th><th>Category</th><th>TVL</th><th>Market cap</th><th>FDV/TVL</th><th>Age</th></tr></thead>
-    <tbody id="liveRows"></tbody>
-  </table></div>
-</section>
-
-<section id="tab-model" hidden>
-  <h2>How the numbers are made</h2>
-  <div id="model"></div>
-  <h3>The fit, drawn</h3>
-  <p>Each dot is one of the <span id="scatterN"></span> traded comps: log<sub>10</sub> TVL against log(market cap / TVL). The line is the fitted ridge. The scatter is the whole story in one picture — the slope is real, and so is the spread around it.</p>
-  <div class="scatterwrap" id="scatter"></div>
-  <h3>Does the ranking survive a different model?</h3>
-  <div id="agreement"></div>
-  <h3>Growth and age, tested</h3>
-  <div id="growthage"></div>
-  <h3>Try it yourself</h3>
-  <p>Move the slider to change the size slope — the one fitted number the whole board hangs on — and see how the board changes. The fitted slope is shown as the default. A flatter slope (closer to 0) says big protocols are worth nearly as much per TVL dollar as small ones; a steeper slope says value concentrates in the small.</p>
-  <div class="sandbox">
-    <label>Size slope (log<sub>10</sub> TVL coefficient) <input id="wSlope" type="range" min="-1.4" max="-0.6" step="0.01" value="-1.02"> <span id="wSlopeVal">−1.02</span></label>
-  </div>
-  <p class="count" id="sandboxNote"></p>
-  <h3>What the model cannot see</h3>
-  <ul>
-    <li>The snapshot is one day, 14 November 2026. A protocol can launch, be acquired, or wind down the next day.</li>
-    <li>FDV/TVL among traded tokens is wildly dispersed (10th percentile 0.013, 90th percentile 2.9). The fit explains only a small part of it — see the validation numbers above.</li>
-    <li>Token odds come from how often protocols of the same age and category have a token in this snapshot. They say nothing about points programs, team statements, or airdrop plans, which the snapshot does not carry.</li>
-    <li>Gas costs are stated typicals for November 2026, not quotes. Farm plans assume the wallet already holds stablecoins.</li>
-    <li>Expected value is not a promise: every row's expected value clears its farm cost by a wide margin, because fitted launch values are in the millions and farm capital is $50–$250. The binding uncertainty is the fitted value itself (median error ×3.5) and the token odds — not the cost.</li>
-  </ul>
-</section>
-
-<section id="tab-census" hidden>
-  <h2>Every protocol in the snapshot, accounted for</h2>
-  <p class="lede" id="censusLede"></p>
-  <div id="census"></div>
-</section>
-
-<dialog id="detail"><div id="detailBody"></div><button id="closeDetail">Close</button></dialog>
-
-<script src="../data.js"></script>
+<script src="zdata.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
